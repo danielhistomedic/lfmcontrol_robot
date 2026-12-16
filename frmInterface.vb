@@ -33,7 +33,16 @@ Public Class frmInterface
     ' =========================================================================
     ' Control de Estado y Reconexión Servidor Central (Protección HostGator)
     ' =========================================================================
-    Private _servidorCentralConectado As Boolean = False
+    Private _centralDisponible As Integer
+    Private ReadOnly _usoCentral As New Threading.ReaderWriterLockSlim()
+    Private Property _servidorCentralConectado As Boolean
+        Get
+            Return Threading.Volatile.Read(_centralDisponible) <> 0
+        End Get
+        Set(value As Boolean)
+            Threading.Volatile.Write(_centralDisponible, If(value, 1, 0))
+        End Set
+    End Property
     Private _intentosReconexionCentral As Integer = 0
     Private _estaReconectandoCentral As Integer = 0
     Private WithEvents TimerReconexionCentral As New System.Timers.Timer()
@@ -129,7 +138,7 @@ Public Class frmInterface
     Private Function HabilitarEstatusConexionCentral(ByVal valor As Boolean)
         Try
             If Me.InvokeRequired Then
-                Me.Invoke(Sub() HabilitarEstatusConexionCentral(valor))
+                Me.BeginInvoke(Sub() HabilitarEstatusConexionCentral(valor))
                 Return Nothing
             End If
 
@@ -249,46 +258,25 @@ Public Class frmInterface
         SyncLock _lockReconexion
             TimerReconexionCentral.Stop()
             _intentosReconexionCentral = 0
-            Threading.Interlocked.Exchange(_estaReconectandoCentral, 0)
         End SyncLock
     End Sub
 
-    ''' <summary>
-    ''' Cierra de manera segura cualquier conexión central existente para liberar sockets y recursos antes de reconectar.
-    ''' Limpia los pools de conexión de MySqlConnector para evitar reutilizar sockets rotos.
-    ''' </summary>
+    Private Sub RenovarConexion(ByRef conexion As MySqlConnector.MySqlConnection, canal As String)
+        Dim anterior = conexion
+        conexion = New MySqlConnector.MySqlConnection()
+        If anterior Is Nothing Then Return
+        Try
+            anterior.Dispose()
+        Catch ex As Exception
+            LogEventos.Escribir("Error al liberar " & canal & ": " & ex.Message)
+        End Try
+    End Sub
+
     Private Sub CerrarConexionesCentrales()
-        Try
-            If cx_MySQL_Central IsNot Nothing Then
-                If cx_MySQL_Central.State <> ConnectionState.Closed Then cx_MySQL_Central.Close()
-                MySqlConnector.MySqlConnection.ClearPool(cx_MySQL_Central)
-            End If
-        Catch ex As Exception
-        End Try
-
-        Try
-            If cx_MySQL_CentralAsync IsNot Nothing Then
-                If cx_MySQL_CentralAsync.State <> ConnectionState.Closed Then cx_MySQL_CentralAsync.Close()
-                MySqlConnector.MySqlConnection.ClearPool(cx_MySQL_CentralAsync)
-            End If
-        Catch ex As Exception
-        End Try
-
-        Try
-            If cx_MySQL_CentralAsyncALM IsNot Nothing Then
-                If cx_MySQL_CentralAsyncALM.State <> ConnectionState.Closed Then cx_MySQL_CentralAsyncALM.Close()
-                MySqlConnector.MySqlConnection.ClearPool(cx_MySQL_CentralAsyncALM)
-            End If
-        Catch ex As Exception
-        End Try
-
-        Try
-            If cx_MySQL_Admin IsNot Nothing Then
-                If cx_MySQL_Admin.State <> ConnectionState.Closed Then cx_MySQL_Admin.Close()
-                MySqlConnector.MySqlConnection.ClearPool(cx_MySQL_Admin)
-            End If
-        Catch ex As Exception
-        End Try
+        RenovarConexion(cnn_MySQL_Central, "Central")
+        RenovarConexion(cnn_MySQL_CentralAsync, "CentralAsync")
+        RenovarConexion(cnn_MySQL_CentralAsyncALM, "CentralAsyncALM")
+        RenovarConexion(cnn_MySQL_Admin, "Admin")
     End Sub
 
     ''' <summary>
@@ -319,7 +307,8 @@ Public Class frmInterface
             _intentosReconexionCentral += 1
             AgregarLog(100, "[Reconexión Central] Ejecutando intento seguro de reconexión #" & _intentosReconexionCentral & "...")
 
-            ' Cerrar sockets/conexiones previas y limpiar pools antes de reintentar
+            ' Esperar a que el lote y los adjuntos en curso liberen sus canales.
+            _usoCentral.EnterWriteLock()
             CerrarConexionesCentrales()
 
             ' Si CLUES está vacía, intentar recuperarla desde la base de datos local
@@ -342,24 +331,8 @@ Public Class frmInterface
             End If
 
             If reconectado Then
-                _servidorCentralConectado = True
-                _intentosReconexionCentral = 0
-                Me.HabilitarEstatusConexionCentral(True)
-
-                AgregarLog(200, "[Reconexión Central] ¡Conexión con el servidor central restablecida con éxito!")
-
-                ' Reactivar procesos de sincronización
-                If Me.chkActivar.Checked Then
-                    Me.ReiniciarProcesoSP()
-                Else
-                    If Me.InvokeRequired Then
-                        Me.Invoke(Sub() Me.chkActivar.Checked = True)
-                    Else
-                        Me.chkActivar.Checked = True
-                    End If
-                End If
-
-                DetenerRutinaReconexionCentral()
+                AgregarLog(200, "[Reconexión Central] Conexión restablecida. Canales disponibles.")
+                ' El ciclo de sincronización se reanuda si está activado por el usuario.
             Else
                 ' Falló el intento: Programar siguiente según la política anti-bloqueo de HostGator
                 Dim proximoIntervaloMs As Integer = 300000
@@ -392,6 +365,7 @@ Public Class frmInterface
             TimerReconexionCentral.Interval = 300000
             TimerReconexionCentral.Start()
         Finally
+            If _usoCentral.IsWriteLockHeld Then _usoCentral.ExitWriteLock()
             Threading.Interlocked.Exchange(_estaReconectandoCentral, 0)
         End Try
     End Sub
@@ -440,7 +414,12 @@ Public Class frmInterface
             ' Conexión a la base de datos de hosting del cliente (lfmcontrol.com.mx en HostGator)
             Dim cadena_conexion As String = "Server=lfmcontrol.com.mx;Database=" & Database & ";Uid=" & Uid & ";Pwd=" & Pwd & ";SSL Mode=None;Connection Timeout=10;Default Command Timeout=30;Keepalive=60;"
 
-            CerrarConexionesCentrales()
+            ' Los tres canales son persistentes y no necesitan reservar plazas del pool.
+            Dim opciones As New MySqlConnector.MySqlConnectionStringBuilder(cadena_conexion)
+            opciones.Pooling = False
+            opciones.UseAffectedRows = False
+            cadena_conexion = opciones.ConnectionString
+            RenovarConexion(cnn_MySQL_Admin, "Admin")
 
             ' Validar que los 3 canales de conexión con HostGator se abran correctamente
             If Test_MySQL_Central(cadena_conexion) AndAlso
@@ -532,42 +511,13 @@ Public Class frmInterface
             ' Rutinas de Sincronización
             ' Solo se ejecutan si el servidor central se encuentra conectado
             '======================================
-            If _servidorCentralConectado Then
-                '== Exportar Archivos Adjuntos 
+            If _servidorCentralConectado AndAlso _usoCentral.TryEnterReadLock(0) Then
                 Try
-                    Me.ExportarAdjuntos()
-                Catch ex As Exception
-                    LogEventos.Escribir("ExportarAdjuntos. " & ex.Message)
+                    If _servidorCentralConectado Then EjecutarAdjuntos()
+                Finally
+                    _usoCentral.ExitReadLock()
                 End Try
-
-                Try
-                    Me.ExportarAdjuntosSeguimiento()
-                Catch ex As Exception
-                    LogEventos.Escribir("ExportarAdjuntosSeguimiento. " & ex.Message)
-                End Try
-
-                Try
-                    Me.ExportarAdjuntosAlmacen()
-                Catch ex As Exception
-                    LogEventos.Escribir("ExportarAdjuntosAlmacen. " & ex.Message)
-                End Try
-
-                Try
-                    Me.ExportarAdjuntosPasesSalida()
-                Catch ex As Exception
-                    LogEventos.Escribir("ExportarAdjuntosPasesSalida. " & ex.Message)
-                End Try
-
-                Try
-                    Me.ExportarAdjuntosFotosMaterial()
-                Catch ex As Exception
-                    LogEventos.Escribir("ExportarAdjuntosFotosMaterial. " & ex.Message)
-                End Try
-
-                ' == Continuamente verificando si la tarea en segundo plano está activa
-                ReiniciarProcesoSP()
-            Else
-                ' Si la conexión al central está caída, asegurar que la rutina de reconexión esté activa
+            ElseIf Not _servidorCentralConectado Then
                 IniciarRutinaReconexionCentral()
             End If
 
@@ -624,33 +574,150 @@ Public Class frmInterface
 
         While Not token.IsCancellationRequested
             If _servidorCentralConectado Then
+                _usoCentral.EnterReadLock()
                 Try
-                    Me.ExportarDataToHostingSP()
-                Catch exdatauno As Exception
-                    LogEventos.Escribir(String.Format("[ExportarDataToHostingSP] Error no controlado en ciclo de descarga: {0}", exdatauno.Message))
-                End Try
-                Try
-                    Me.ExportarDataToHostingSP_Almacen()
-                Catch exdatados As Exception
-                    LogEventos.Escribir(String.Format("[ExportarDataToHostingSP_Almacen] Error no controlado en ciclo de descarga: {0}", exdatados.Message))
-                End Try
-
-                Try
-                    Me.DescargarPasesSalidaCentral()
-                Catch exPases As Exception
-                    LogEventos.Escribir(String.Format("[Pases Salida] Error no controlado en ciclo de descarga: {0}", exPases.Message))
-                End Try
-
-                Try
-                    Me.DescargarNotasSalidaCentral()
-                Catch exNotas As Exception
-                    LogEventos.Escribir(String.Format("[Notas Salida] Error no controlado en ciclo de descarga: {0}", exNotas.Message))
+                    If _servidorCentralConectado Then EjecutarCicloReplica()
+                Finally
+                    _usoCentral.ExitReadLock()
                 End Try
             End If
             token.WaitHandle.WaitOne(1000)
         End While
-
     End Sub
+
+    Private Sub EjecutarCicloReplica()
+        Try
+            Me.ExportarDataToHostingSP()
+        Catch exdatauno As Exception
+            LogEventos.Escribir(String.Format("[ExportarDataToHostingSP] Error no controlado en ciclo de descarga: {0}", exdatauno.Message))
+        End Try
+        If Not _servidorCentralConectado Then Return
+        Try
+            Me.ExportarDataToHostingSP_Almacen()
+        Catch exdatados As Exception
+            LogEventos.Escribir(String.Format("[ExportarDataToHostingSP_Almacen] Error no controlado en ciclo de descarga: {0}", exdatados.Message))
+        End Try
+
+        Try
+            Me.DescargarPasesSalidaCentral()
+        Catch exPases As Exception
+            LogEventos.Escribir(String.Format("[Pases Salida] Error no controlado en ciclo de descarga: {0}", exPases.Message))
+        End Try
+
+        Try
+            Me.DescargarNotasSalidaCentral()
+        Catch exNotas As Exception
+            LogEventos.Escribir(String.Format("[Notas Salida] Error no controlado en ciclo de descarga: {0}", exNotas.Message))
+        End Try
+    End Sub
+
+    Private Sub EjecutarAdjuntos()
+        Try
+            Me.ExportarAdjuntos()
+        Catch ex As Exception
+            LogEventos.Escribir("ExportarAdjuntos. " & ex.Message)
+        End Try
+
+        Try
+            Me.ExportarAdjuntosSeguimiento()
+        Catch ex As Exception
+            LogEventos.Escribir("ExportarAdjuntosSeguimiento. " & ex.Message)
+        End Try
+
+        Try
+            Me.ExportarAdjuntosAlmacen()
+        Catch ex As Exception
+            LogEventos.Escribir("ExportarAdjuntosAlmacen. " & ex.Message)
+        End Try
+
+        Try
+            Me.ExportarAdjuntosPasesSalida()
+        Catch ex As Exception
+            LogEventos.Escribir("ExportarAdjuntosPasesSalida. " & ex.Message)
+        End Try
+
+        Try
+            Me.ExportarAdjuntosFotosMaterial()
+        Catch ex As Exception
+            LogEventos.Escribir("ExportarAdjuntosFotosMaterial. " & ex.Message)
+        End Try
+
+        ' == Continuamente verificando si la tarea en segundo plano está activa
+        ReiniciarProcesoSP()
+    End Sub
+
+    Private Function GuardarReplica(conexion As MySqlConnector.MySqlConnection, tabla As String,
+                                    llave As String, fila As DataRow, insertar As Boolean,
+                                    excluidas As HashSet(Of String)) As Boolean
+        If Not _servidorCentralConectado OrElse String.IsNullOrEmpty(llave) Then Return False
+        Dim nombreTabla = "`" & tabla.Replace("`", "``") & "`"
+        Dim asignaciones As New List(Of String)()
+        Dim comparaciones As New List(Of String)()
+        Try
+            Using cmd As New MySqlConnector.MySqlCommand()
+                cmd.Connection = conexion
+                For Each columna As DataColumn In fila.Table.Columns
+                    If excluidas IsNot Nothing AndAlso excluidas.Contains(columna.ColumnName) Then Continue For
+                    Dim campo = "`" & columna.ColumnName.Replace("`", "``") & "`"
+                    Dim parametro = "@p" & columna.Ordinal.ToString()
+                    cmd.Parameters.AddWithValue(parametro, fila(columna))
+                    asignaciones.Add(campo & " = " & parametro)
+                    comparaciones.Add(campo & " <=> " & parametro)
+                Next
+                If asignaciones.Count = 0 Then Return False
+
+                ' Los binarios se escriben en la misma sentencia que el resto de la fila.
+                Dim valores = String.Join(", ", asignaciones)
+                If insertar Then
+                    cmd.CommandText = "INSERT INTO " & nombreTabla & " SET " & valores
+                Else
+                    cmd.CommandText = "UPDATE " & nombreTabla & " SET " & valores &
+                                      " WHERE `" & llave.Replace("`", "``") & "` = @llave"
+                    cmd.Parameters.AddWithValue("@llave", fila(llave))
+                End If
+                Try
+                    Return cmd.ExecuteNonQuery() = 1
+                Catch ex As MySqlConnector.MySqlException When insertar AndAlso ex.Number = 1062
+                    ' El servidor pudo confirmar la escritura justo antes de perder la conexión.
+                    cmd.CommandText = "SELECT 1 FROM " & nombreTabla & " WHERE " &
+                                      String.Join(" AND ", comparaciones) & " LIMIT 1"
+                    Dim coincide = cmd.ExecuteScalar() IsNot Nothing
+                    If Not coincide Then LogEventos.Escribir("[Réplica] Duplicado con datos distintos en " & tabla & ". Sigue pendiente.")
+                    Return coincide
+                End Try
+            End Using
+        Catch ex As Exception
+            RegistrarFalloReplica(conexion, tabla, ex)
+            Return False
+        End Try
+    End Function
+
+    Private Sub RegistrarFalloReplica(conexion As MySqlConnector.MySqlConnection, operacion As String, ex As Exception)
+        Dim errorSql = TryCast(ex, MySqlConnector.MySqlException)
+        Dim numero As Integer = If(errorSql Is Nothing, 0, errorSql.Number)
+        Dim detalle = String.Format("[Réplica] {0}, error {1}: {2}", operacion, numero, ex.Message)
+        If conexion.State <> ConnectionState.Open OrElse numero <= 0 OrElse
+           numero = 2006 OrElse numero = 2013 OrElse numero = 2055 Then
+            NotificarDesconexionCentral(detalle)
+        Else
+            LogEventos.Escribir(detalle)
+        End If
+    End Sub
+
+    Private Function EjecutarEscrituraCentral(conexion As MySqlConnector.MySqlConnection, sql As String,
+                                               operacion As String) As Boolean
+        If Not _servidorCentralConectado Then Return False
+        Try
+            Using cmd As New MySqlConnector.MySqlCommand(sql, conexion)
+                Dim filas = cmd.ExecuteNonQuery()
+                ' Un DELETE repetido puede encontrar el registro ya eliminado.
+                Return filas > 0 OrElse operacion = "DELETE"
+            End Using
+        Catch ex As Exception
+            RegistrarFalloReplica(conexion, operacion, ex)
+            Return False
+        End Try
+    End Function
 
     Private Sub ExportarDataToHostingSP()
 
@@ -680,16 +747,13 @@ Public Class frmInterface
 
             Dim campo_llave As String = ""
             Dim campo_llave_value_id As Integer = 0
-            Dim fecha_str As String = ""
-            Dim campo_nombre As String = ""
 
             ' Cache de Esquemas y Llaves Primarias para optimizar el rendimiento
-            Dim columnCache As New Dictionary(Of String, DataTable)()
             Dim primaryKeyCache As New Dictionary(Of String, String)()
 
             Try
                 If lstLog.InvokeRequired Then
-                    lstLog.Invoke(Sub()
+                    lstLog.BeginInvoke(Sub()
                                       Me.ProgressBarX_SP.Minimum = 0
                                       Me.ProgressBarX_SP.Maximum = tb_his_replica_local.Rows.Count
                                       Me.ProgressBarX_SP.Text = "0 de " & tb_his_replica_local.Rows.Count
@@ -702,17 +766,13 @@ Public Class frmInterface
             Catch ex2 As Exception
             End Try
 
-            Dim set_value_row As String = ""
-            Dim longblob_filed_contain As Boolean = False
-            Dim name_file_blob As String = ""
 
             For i As Integer = 0 To tb_his_replica_local.Rows.Count - 1
 
-                longblob_filed_contain = False
+                If Not _servidorCentralConectado Then Return
 
                 Dim table_name As String = tb_his_replica_local.Rows(i).Item("tabla_afectada").ToString
 
-                Dim set_value As String = ""
 
                 ' Obtener llave primaria de cachÃ© o de BD
                 If Not primaryKeyCache.TryGetValue(table_name, campo_llave) Then
@@ -725,124 +785,17 @@ Public Class frmInterface
                     primaryKeyCache(table_name) = campo_llave
                 End If
 
+                If String.IsNullOrWhiteSpace(campo_llave) Then Continue For
                 If tb_his_replica_local.Rows(i).Item("tipo_operacion").ToString = "INSERT" Then
 
                     campo_llave_value_id = tb_his_replica_local.Rows(i).Item("id_tabla_afectada").ToString
                     tb_temp_insert = tb_Recordset_MySQL_localAsync("Select * from " & table_name & " where " & campo_llave & " = " & campo_llave_value_id & "")
 
-                    If tb_temp_insert.Rows.Count > 0 Then
-
-                        Dim tb_campos As DataTable = Nothing
-                        If Not columnCache.TryGetValue(table_name, tb_campos) Then
-                            tb_campos = tb_Recordset_MySQL_localAsync("SHOW COLUMNS FROM " & table_name & ";")
-                            columnCache(table_name) = tb_campos
-                        End If
-
-                        For col As Integer = 0 To tb_campos.Rows.Count - 1
-
-                            campo_nombre = tb_campos.Rows(col).Item("Field").ToString
-
-                            Dim tipo As String = ""
-                            tipo = tb_campos.Rows(col).Item("Type")
-                            Dim texto_buscar As String = tipo
-                            If texto_buscar.ToLower().Contains("int") Then
-                                tipo = "int"
-                            End If
-
-                            If tipo = "date" Then
-                                Try
-                                    fecha_str = "'" & Format(CDate(tb_temp_insert.Rows(0).Item(col).ToString), "yyyy-MM-dd") & "'"
-                                Catch ex As Exception
-                                    fecha_str = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & fecha_str & ", "
-
-                            ElseIf tipo = "datetime" Then
-                                Try
-                                    fecha_str = "'" & Format(CDate(tb_temp_insert.Rows(0).Item(col).ToString), "yyyy-MM-dd HH:mm:ss") & "'"
-                                Catch ex As Exception
-                                    fecha_str = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & fecha_str & ", "
-
-                            ElseIf tipo = "longblob" Then
-                                longblob_filed_contain = True
-
-                            ElseIf tipo = "int" Then
-                                Dim campo_int As String = ""
-                                Try
-                                    If tb_temp_insert.Rows(0).Item(col).ToString = "" Then
-                                        campo_int = "null"
-                                    Else
-                                        campo_int = tb_temp_insert.Rows(0).Item(col).ToString
-                                    End If
-                                Catch ex As Exception
-                                    campo_int = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & campo_int & ", "
-
-                            Else
-
-                                set_value_row = ""
-                                set_value_row = tb_temp_insert.Rows(0).Item(col).ToString
-                                set_value_row = set_value_row.Replace("'", "\'")
-                                set_value = set_value & " " & campo_nombre & " = '" & set_value_row & "', "
-                            End If
-
-                        Next
-
-                        Dim caracterARemover As Char = " "
-                        set_value = set_value.TrimEnd(New Char() {caracterARemover})
-
-                        Dim caracterARemover_coma As Char = ","
-                        set_value = set_value.TrimEnd(New Char() {caracterARemover_coma})
-
-                    End If
-
-                    If set_value = "" Then
-                        Update_localAsync("his_replica", _
-                                     "sinc = 0", _
-                                     "id", tb_his_replica_local.Rows(i).Item("id").ToString)
-                    Else
-                        If Insert_CentralAsync(table_name, _
-                                          set_value) Then
-
-                            If longblob_filed_contain = True Then
-                                Dim tb_longblob As DataTable = tb_Recordset_MySQL_localAsync("SHOW COLUMNS FROM " & table_name & " WHERE Type = 'longblob';")
-                                For col_lb As Integer = 0 To tb_longblob.Rows.Count - 1
-                                    name_file_blob = tb_longblob.Rows(col_lb).Item("Field").ToString
-                                    If Not IsDBNull(tb_temp_insert.Rows(0).Item(name_file_blob)) Then
-                                        Try
-                                            Update_FotoSistema_CentralAsync(name_file_blob, table_name, campo_llave, campo_llave_value_id, tb_temp_insert.Rows(0).Item(name_file_blob))
-                                        Catch ex As Exception
-                                            AgregarLog(500, "Error desconocido en Exportar Data: " & ex.Message)
-                                        End Try
-                                    End If
-                                Next
-
-                            End If
-
-                            Update_CentralAsync("fchactual", _
-                                           "fchActual = current_timestamp", _
-                                           "Id", 1)
-
-                            Update_localAsync("his_replica", _
-                                         "sinc = 0", _
-                                         "id", tb_his_replica_local.Rows(i).Item("id").ToString)
-
-                        Else
-
-                            Dim tb_valida_ins As DataTable
-                            tb_valida_ins = tb_Recordset_MySQL_CentralAsync("Select " & campo_llave & " from " & table_name & " WHERE " & campo_llave & " = '" & campo_llave_value_id & "'")
-
-                            If tb_valida_ins.Rows.Count > 0 Then
-                                Update_localAsync("his_replica", _
-                                             "sinc = 0", _
-                                             "id", tb_his_replica_local.Rows(i).Item("id").ToString)
-                            End If
-
-                        End If
-
+                    If tb_temp_insert.Rows.Count = 0 Then Continue For
+                    If GuardarReplica(cx_MySQL_CentralAsync, table_name, campo_llave, tb_temp_insert.Rows(0),
+                                      True, Nothing) Then
+                        Update_CentralAsync("fchactual", "fchActual = current_timestamp", "Id", 1)
+                        Update_localAsync("his_replica", "sinc = 0", "id", tb_his_replica_local.Rows(i).Item("id").ToString)
                     End If
 
 
@@ -852,12 +805,6 @@ Public Class frmInterface
                     tb_temp_insert = tb_Recordset_MySQL_localAsync("Select * from " & table_name & " where " & campo_llave & " = " & campo_llave_value_id & "")
 
                     If tb_temp_insert.Rows.Count > 0 Then
-
-                        Dim tb_campos As DataTable = Nothing
-                        If Not columnCache.TryGetValue(table_name, tb_campos) Then
-                            tb_campos = tb_Recordset_MySQL_localAsync("SHOW COLUMNS FROM " & table_name & ";")
-                            columnCache(table_name) = tb_campos
-                        End If
 
                         'Diccionario con las columnas excluidas por tabla
                         Dim columnasExcluidas As New Dictionary(Of String, HashSet(Of String))(StringComparer.OrdinalIgnoreCase) From {
@@ -924,98 +871,10 @@ Public Class frmInterface
                         End If
 
 
-                        For col As Integer = 0 To tb_campos.Rows.Count - 1
-
-                            campo_nombre = tb_campos.Rows(col).Item("Field").ToString
-
-                            'Excluir columnas especÃ­ficas de tb_servicios_sistemas
-                            If columnasExcluir.Contains(campo_nombre) Then
-                                Continue For
-                            End If
-
-                            Dim tipo As String = ""
-                            tipo = tb_campos.Rows(col).Item("Type")
-                            Dim texto_buscar As String = tipo
-                            If texto_buscar.ToLower().Contains("int") Then
-                                tipo = "int"
-                            End If
-
-                            If tipo = "date" Then
-                                Try
-                                    fecha_str = "'" & Format(CDate(tb_temp_insert.Rows(0).Item(col).ToString), "yyyy-MM-dd") & "'"
-                                Catch ex As Exception
-                                    fecha_str = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & fecha_str & ", "
-
-                            ElseIf tipo = "datetime" Then
-                                Try
-                                    fecha_str = "'" & Format(CDate(tb_temp_insert.Rows(0).Item(col).ToString), "yyyy-MM-dd HH:mm:ss") & "'"
-                                Catch ex As Exception
-                                    fecha_str = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & fecha_str & ", "
-
-                            ElseIf tipo = "longblob" Then
-
-                                If Not IsDBNull(tb_temp_insert.Rows(0).Item(col)) Then
-                                    Try
-                                        Update_FotoSistema_CentralAsync(campo_nombre, table_name, campo_llave, campo_llave_value_id, tb_temp_insert.Rows(0).Item(col))
-                                    Catch ex As Exception
-                                        AgregarLog(500, "Error desconocido en Exportar Data: " & ex.Message)
-                                    End Try
-                                End If
-
-                            ElseIf tipo = "int" Then
-
-                                Dim campo_int As String = ""
-                                Try
-
-                                    If tb_temp_insert.Rows(0).Item(col).ToString = "" Then
-                                        campo_int = "null"
-                                    Else
-                                        campo_int = tb_temp_insert.Rows(0).Item(col).ToString
-                                    End If
-                                Catch ex As Exception
-                                    campo_int = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & campo_int & ", "
-
-                            Else
-
-                                set_value_row = ""
-                                set_value_row = tb_temp_insert.Rows(0).Item(col).ToString
-                                set_value_row = set_value_row.Replace("'", "\'")
-                                set_value = set_value & " " & campo_nombre & " = '" & set_value_row & "', "
-                            End If
-
-                        Next
-
-                        Dim caracterARemover As Char = " "
-                        set_value = set_value.TrimEnd(New Char() {caracterARemover})
-
-                        Dim caracterARemover_coma As Char = ","
-                        set_value = set_value.TrimEnd(New Char() {caracterARemover_coma})
-
-                    End If
-
-                    If set_value = "" Then
-                        Update_localAsync("his_replica", _
-                                     "sinc = 0", _
-                                     "id", tb_his_replica_local.Rows(i).Item("id").ToString)
-
-                    Else
-                        If Update_CentralAsync(table_name, _
-                                       set_value, _
-                                       campo_llave, campo_llave_value_id) Then
-
-                            Update_CentralAsync("fchactual", _
-                                           "fchActual = current_timestamp", _
-                                           "Id", 1)
-
-                            Update_localAsync("his_replica", _
-                                         "sinc = 0", _
-                                         "id", tb_his_replica_local.Rows(i).Item("id").ToString)
+                        If GuardarReplica(cx_MySQL_CentralAsync, table_name, campo_llave, tb_temp_insert.Rows(0),
+                                          False, columnasExcluir) Then
+                            Update_CentralAsync("fchactual", "fchActual = current_timestamp", "Id", 1)
+                            Update_localAsync("his_replica", "sinc = 0", "id", tb_his_replica_local.Rows(i).Item("id").ToString)
                         End If
                     End If
 
@@ -1042,7 +901,7 @@ Public Class frmInterface
                 If i Mod 10 = 0 OrElse i = tb_his_replica_local.Rows.Count - 1 Then
                     Try
                         If ProgressBarX_SP.InvokeRequired Then
-                            ProgressBarX_SP.Invoke(Sub()
+                            ProgressBarX_SP.BeginInvoke(Sub()
                                                        Me.ProgressBarX_SP.Value = current_val
                                                        Me.ProgressBarX_SP.Text = current_val.ToString() & " de " & tb_his_replica_local.Rows.Count
                                                    End Sub)
@@ -1067,7 +926,7 @@ Public Class frmInterface
 
             Try
                 If ProgressBarX_SP.InvokeRequired Then
-                    ProgressBarX_SP.Invoke(Sub() Me.ProgressBarX_SP.Value = 0)
+                    ProgressBarX_SP.BeginInvoke(Sub() Me.ProgressBarX_SP.Value = 0)
                 Else
                     Me.ProgressBarX_SP.Value = 0
                 End If
@@ -1107,13 +966,11 @@ Public Class frmInterface
 
             Dim campo_llave As String = ""
             Dim campo_llave_value_id As Integer = 0
-            Dim fecha_str As String = ""
-            Dim campo_nombre As String = ""
 
 
             Try
                 If ProgressBarX_SPALM.InvokeRequired Then
-                    ProgressBarX_SPALM.Invoke(Sub()
+                    ProgressBarX_SPALM.BeginInvoke(Sub()
                                                   Me.ProgressBarX_SPALM.Minimum = 0
                                                   Me.ProgressBarX_SPALM.Maximum = tb_his_replica_local.Rows.Count
                                                   Me.ProgressBarX_SPALM.Text = "0 de " & tb_his_replica_local.Rows.Count
@@ -1126,22 +983,16 @@ Public Class frmInterface
             Catch ex2 As Exception
             End Try
 
-            Dim set_value_row As String = ""
-            Dim longblob_filed_contain As Boolean = False
-            Dim name_file_blob As String = ""
 
             Dim cache_campo_llave As New Dictionary(Of String, String)()
-            Dim cache_campos As New Dictionary(Of String, DataTable)()
-            Dim cache_longblob As New Dictionary(Of String, DataTable)()
             Dim actualizoFchActual As Boolean = False
 
             For i As Integer = 0 To tb_his_replica_local.Rows.Count - 1
 
-                longblob_filed_contain = False
+                If Not _servidorCentralConectado Then Return
 
                 Dim table_name As String = tb_his_replica_local.Rows(i).Item("tabla_afectada").ToString
 
-                Dim set_value As String = ""
 
                 If Not cache_campo_llave.TryGetValue(table_name, campo_llave) Then
                     Dim tb_campo_llave As DataTable = tb_Recordset_MySQL_localAsyncALM("SHOW COLUMNS FROM " & table_name & " WHERE Extra = 'auto_increment';")
@@ -1151,126 +1002,17 @@ Public Class frmInterface
                     cache_campo_llave(table_name) = campo_llave
                 End If
 
+                If String.IsNullOrWhiteSpace(campo_llave) Then Continue For
                 If tb_his_replica_local.Rows(i).Item("tipo_operacion").ToString = "INSERT" Then
 
                     campo_llave_value_id = tb_his_replica_local.Rows(i).Item("id_tabla_afectada").ToString
                     tb_temp_insert = tb_Recordset_MySQL_localAsyncALM("Select * from " & table_name & " where " & campo_llave & " = " & campo_llave_value_id & "")
 
-                    If tb_temp_insert.Rows.Count > 0 Then
-
-                        Dim tb_campos As DataTable = Nothing
-                        If Not cache_campos.TryGetValue(table_name, tb_campos) Then
-                            tb_campos = tb_Recordset_MySQL_localAsyncALM("SHOW COLUMNS FROM " & table_name & ";")
-                            cache_campos(table_name) = tb_campos
-                        End If
-
-                        For col As Integer = 0 To tb_campos.Rows.Count - 1
-
-                            campo_nombre = tb_campos.Rows(col).Item("Field").ToString
-
-                            Dim tipo As String = ""
-                            tipo = tb_campos.Rows(col).Item("Type")
-                            Dim texto_buscar As String = tipo
-                            If texto_buscar.ToLower().Contains("int") Then
-                                tipo = "int"
-                            End If
-
-                            If tipo = "date" Then
-                                Try
-                                    fecha_str = "'" & Format(CDate(tb_temp_insert.Rows(0).Item(col).ToString), "yyyy-MM-dd") & "'"
-                                Catch ex As Exception
-                                    fecha_str = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & fecha_str & ", "
-
-                            ElseIf tipo = "datetime" Then
-                                Try
-                                    fecha_str = "'" & Format(CDate(tb_temp_insert.Rows(0).Item(col).ToString), "yyyy-MM-dd HH:mm:ss") & "'"
-                                Catch ex As Exception
-                                    fecha_str = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & fecha_str & ", "
-
-                            ElseIf tipo = "longblob" Then
-                                longblob_filed_contain = True
-
-                            ElseIf tipo = "int" Then
-                                Dim campo_int As String = ""
-                                Try
-                                    If tb_temp_insert.Rows(0).Item(col).ToString = "" Then
-                                        campo_int = "null"
-                                    Else
-                                        campo_int = tb_temp_insert.Rows(0).Item(col).ToString
-                                    End If
-                                Catch ex As Exception
-                                    campo_int = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & campo_int & ", "
-
-                            Else
-
-                                set_value_row = ""
-                                set_value_row = tb_temp_insert.Rows(0).Item(col).ToString
-                                set_value_row = set_value_row.Replace("'", "\'")
-                                set_value = set_value & " " & campo_nombre & " = '" & set_value_row & "', "
-                            End If
-
-                        Next
-
-                        Dim caracterARemover As Char = " "
-                        set_value = set_value.TrimEnd(New Char() {caracterARemover})
-
-                        Dim caracterARemover_coma As Char = ","
-                        set_value = set_value.TrimEnd(New Char() {caracterARemover_coma})
-
-                    End If
-
-                    If set_value = "" Then
-                        Update_localAsyncALM("his_replica", _
-                                     "sinc = 0", _
-                                     "id", tb_his_replica_local.Rows(i).Item("id").ToString)
-                    Else
-                        If Insert_CentralAsyncALM(table_name, _
-                                           set_value) Then
-
-                            If longblob_filed_contain = True Then
-                                Dim tb_longblob As DataTable = Nothing
-                                If Not cache_longblob.TryGetValue(table_name, tb_longblob) Then
-                                    tb_longblob = tb_Recordset_MySQL_localAsyncALM("SHOW COLUMNS FROM " & table_name & " WHERE Type = 'longblob';")
-                                    cache_longblob(table_name) = tb_longblob
-                                End If
-                                For col_lb As Integer = 0 To tb_longblob.Rows.Count - 1
-                                    name_file_blob = tb_longblob.Rows(col_lb).Item("Field").ToString
-                                    If Not IsDBNull(tb_temp_insert.Rows(0).Item(name_file_blob)) Then
-                                        Try
-                                            Update_FotoSistema_CentralAsyncALM(name_file_blob, table_name, campo_llave, campo_llave_value_id, tb_temp_insert.Rows(0).Item(name_file_blob))
-                                        Catch ex As Exception
-                                            AgregarLog(500, "Error desconocido en Exportar Data: " & ex.Message)
-                                        End Try
-                                    End If
-                                Next
-
-                            End If
-
-                            actualizoFchActual = True
-
-                            Update_localAsyncALM("his_replica", _
-                                         "sinc = 0", _
-                                         "id", tb_his_replica_local.Rows(i).Item("id").ToString)
-
-                        Else
-
-                            Dim tb_valida_ins As DataTable
-                            tb_valida_ins = tb_Recordset_MySQL_CentralAsyncALM("Select " & campo_llave & " from " & table_name & " WHERE " & campo_llave & " = '" & campo_llave_value_id & "'")
-
-                            If tb_valida_ins.Rows.Count > 0 Then
-                                Update_localAsyncALM("his_replica", _
-                                             "sinc = 0", _
-                                             "id", tb_his_replica_local.Rows(i).Item("id").ToString)
-                            End If
-
-                        End If
-
+                    If tb_temp_insert.Rows.Count = 0 Then Continue For
+                    If GuardarReplica(cx_MySQL_CentralAsyncALM, table_name, campo_llave, tb_temp_insert.Rows(0),
+                                      True, Nothing) Then
+                        actualizoFchActual = True
+                        Update_localAsyncALM("his_replica", "sinc = 0", "id", tb_his_replica_local.Rows(i).Item("id").ToString)
                     End If
 
 
@@ -1280,12 +1022,6 @@ Public Class frmInterface
                     tb_temp_insert = tb_Recordset_MySQL_localAsyncALM("Select * from " & table_name & " where " & campo_llave & " = " & campo_llave_value_id & "")
 
                     If tb_temp_insert.Rows.Count > 0 Then
-
-                        Dim tb_campos As DataTable = Nothing
-                        If Not cache_campos.TryGetValue(table_name, tb_campos) Then
-                            tb_campos = tb_Recordset_MySQL_localAsyncALM("SHOW COLUMNS FROM " & table_name & ";")
-                            cache_campos(table_name) = tb_campos
-                        End If
 
                         ' Diccionario con las columnas excluidas por tabla para UPDATE
                         Dim columnasExcluidas As New Dictionary(Of String, HashSet(Of String))(StringComparer.OrdinalIgnoreCase) From {
@@ -1310,94 +1046,10 @@ Public Class frmInterface
                             columnasExcluir = New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
                         End If
 
-                        For col As Integer = 0 To tb_campos.Rows.Count - 1
-
-                            campo_nombre = tb_campos.Rows(col).Item("Field").ToString
-
-                            ' Excluir columnas específicas de la tabla (ej. firma digital y acuse en tb_notasalida)
-                            If columnasExcluir.Contains(campo_nombre) Then
-                                Continue For
-                            End If
-
-                            Dim tipo As String = ""
-                            tipo = tb_campos.Rows(col).Item("Type")
-                            Dim texto_buscar As String = tipo
-                            If texto_buscar.ToLower().Contains("int") Then
-                                tipo = "int"
-                            End If
-
-                            If tipo = "date" Then
-                                Try
-                                    fecha_str = "'" & Format(CDate(tb_temp_insert.Rows(0).Item(col).ToString), "yyyy-MM-dd") & "'"
-                                Catch ex As Exception
-                                    fecha_str = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & fecha_str & ", "
-
-                            ElseIf tipo = "datetime" Then
-                                Try
-                                    fecha_str = "'" & Format(CDate(tb_temp_insert.Rows(0).Item(col).ToString), "yyyy-MM-dd HH:mm:ss") & "'"
-                                Catch ex As Exception
-                                    fecha_str = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & fecha_str & ", "
-
-                            ElseIf tipo = "longblob" Then
-
-                                If Not IsDBNull(tb_temp_insert.Rows(0).Item(col)) Then
-                                    Try
-                                        Update_FotoSistema_CentralAsyncALM(campo_nombre, table_name, campo_llave, campo_llave_value_id, tb_temp_insert.Rows(0).Item(col))
-                                    Catch ex As Exception
-                                        AgregarLog(500, "Error desconocido en Exportar Data: " & ex.Message)
-                                    End Try
-                                End If
-
-                            ElseIf tipo = "int" Then
-                                Dim campo_int As String = ""
-                                Try
-                                    If tb_temp_insert.Rows(0).Item(col).ToString = "" Then
-                                        campo_int = "null"
-                                    Else
-                                        campo_int = tb_temp_insert.Rows(0).Item(col).ToString
-                                    End If
-                                Catch ex As Exception
-                                    campo_int = "null"
-                                End Try
-                                set_value = set_value & " " & campo_nombre & " = " & campo_int & ", "
-
-                            Else
-
-                                set_value_row = ""
-                                set_value_row = tb_temp_insert.Rows(0).Item(col).ToString
-                                set_value_row = set_value_row.Replace("'", "\'")
-                                set_value = set_value & " " & campo_nombre & " = '" & set_value_row & "', "
-                            End If
-
-                        Next
-
-                        Dim caracterARemover As Char = " "
-                        set_value = set_value.TrimEnd(New Char() {caracterARemover})
-
-                        Dim caracterARemover_coma As Char = ","
-                        set_value = set_value.TrimEnd(New Char() {caracterARemover_coma})
-
-                    End If
-
-                    If set_value = "" Then
-                        Update_localAsyncALM("his_replica", _
-                                     "sinc = 0", _
-                                     "id", tb_his_replica_local.Rows(i).Item("id").ToString)
-
-                    Else
-                        If Update_CentralAsyncALM(table_name, _
-                                       set_value, _
-                                       campo_llave, campo_llave_value_id) Then
-
+                        If GuardarReplica(cx_MySQL_CentralAsyncALM, table_name, campo_llave, tb_temp_insert.Rows(0),
+                                          False, columnasExcluir) Then
                             actualizoFchActual = True
-
-                            Update_localAsyncALM("his_replica", _
-                                         "sinc = 0", _
-                                         "id", tb_his_replica_local.Rows(i).Item("id").ToString)
+                            Update_localAsyncALM("his_replica", "sinc = 0", "id", tb_his_replica_local.Rows(i).Item("id").ToString)
                         End If
                     End If
 
@@ -1422,7 +1074,7 @@ Public Class frmInterface
                 If i Mod 10 = 0 OrElse i = tb_his_replica_local.Rows.Count - 1 Then
                     Try
                         If ProgressBarX_SPALM.InvokeRequired Then
-                            ProgressBarX_SPALM.Invoke(Sub()
+                            ProgressBarX_SPALM.BeginInvoke(Sub()
                                                           Me.ProgressBarX_SPALM.Value = current_val
                                                           Me.ProgressBarX_SPALM.Text = current_val.ToString() & " de " & tb_his_replica_local.Rows.Count
                                                       End Sub)
@@ -1453,7 +1105,7 @@ Public Class frmInterface
 
             Try
                 If ProgressBarX_SPALM.InvokeRequired Then
-                    ProgressBarX_SPALM.Invoke(Sub() Me.ProgressBarX_SPALM.Value = 0)
+                    ProgressBarX_SPALM.BeginInvoke(Sub() Me.ProgressBarX_SPALM.Value = 0)
                 Else
                     Me.ProgressBarX_SPALM.Value = 0
                 End If
@@ -1577,7 +1229,7 @@ Public Class frmInterface
     Public Sub AgregarLog(ByVal tiempo As Integer, ByVal error_s As String)
         Try
             If lstLog.InvokeRequired Then
-                lstLog.Invoke(Sub()
+                lstLog.BeginInvoke(Sub()
                                   Dim item = lstLog.Items.Add(Calcula_FechaActual().ToString())
                                   item.SubItems.Add(error_s)
                                   item.EnsureVisible()
@@ -1606,7 +1258,8 @@ Public Class frmInterface
     Private Sub IniciarProcesosSP()
 
         cts = New CancellationTokenSource()
-        export_hosting_tarea = Task.Run(Sub() ExportarDataToHostingSP_Load(cts.Token), cts.Token)
+        Dim token = cts.Token
+        export_hosting_tarea = Task.Run(Sub() ExportarDataToHostingSP_Load(token), token)
 
     End Sub
 
@@ -1797,7 +1450,9 @@ intenta_otravz:
                 End Try
             End If
 
-            cx_MySQL_Admin.ConnectionString = str_ConStr
+            Dim opciones As New MySqlConnector.MySqlConnectionStringBuilder(str_ConStr)
+            opciones.Pooling = False
+            cx_MySQL_Admin.ConnectionString = opciones.ConnectionString
             cx_MySQL_Admin.Open()
 
             Try
@@ -1810,7 +1465,7 @@ intenta_otravz:
 
             Return True
         Catch ex As Exception
-            LogEventos.Escribir("Error Test_MySQL_Admin: " & ex.Message)
+            AgregarLog(500, "Error Test_MySQL_Admin: " & ex.Message)
             Return False
         End Try
     End Function
@@ -1819,24 +1474,7 @@ intenta_otravz:
 
     Public Function Insert_CentralAsync(ByVal query As String) As Boolean
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(query, cx_MySQL_CentralAsync)
-        Dim ciclo As Integer = 0
-        Try
-
-intenta_otravz:
-            If cx_MySQL_CentralAsync.State = ConnectionState.Closed Then cx_MySQL_CentralAsync.Open()
-            cmm_Comando.ExecuteNonQuery()
-        Catch ex As Exception
-            ciclo = ciclo + 1
-            If ciclo = 3 Then
-                AgregarLog(500, ex.Message & ", Error al insertar registro central: " & query)
-                NotificarDesconexionCentral("Error al insertar en central: " & ex.Message)
-                Exit Try
-            End If
-            GoTo intenta_otravz
-        End Try
-
-        Return True
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsync, query, "INSERT")
 
     End Function
 
@@ -1846,25 +1484,7 @@ intenta_otravz:
         Cadena = "Insert into " & NomTabla & _
                  " SET " & ValorSET
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(Cadena, cx_MySQL_CentralAsync)
-        Dim ciclo As Integer = 0
-
-        Try
-
-intenta_otravz:
-            If cx_MySQL_CentralAsync.State = ConnectionState.Closed Then cx_MySQL_CentralAsync.Open()
-            cmm_Comando.ExecuteNonQuery()
-        Catch ex As Exception
-            ciclo = ciclo + 1
-            If ciclo = 3 Then
-                AgregarLog(500, ex.Message & ", Error al insertar registro central Async: " & Cadena)
-                NotificarDesconexionCentral("Error al insertar registro en central: " & ex.Message)
-                Exit Try
-            End If
-            GoTo intenta_otravz
-        End Try
-
-        Return True
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsync, Cadena, "INSERT")
 
     End Function
 
@@ -1906,23 +1526,7 @@ intenta_otravz:
 
     Public Function Update_CentralAsync(ByVal Cadena As String) As Boolean
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(Cadena, cx_MySQL_CentralAsync)
-        Dim ciclo As Integer = 0
-        Try
-intenta_otravz:
-            If cx_MySQL_CentralAsync.State = ConnectionState.Closed Then cx_MySQL_CentralAsync.Open()
-            cmm_Comando.ExecuteNonQuery()
-
-        Catch ex As Exception
-            ciclo = ciclo + 1
-            If ciclo = 3 Then
-                AgregarLog(500, ex.Message & ", Error al actualizar registro central Async: " & Cadena)
-                NotificarDesconexionCentral("Error al actualizar central: " & ex.Message)
-                Exit Try
-            End If
-            GoTo intenta_otravz
-        End Try
-        Return True
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsync, Cadena, "UPDATE")
 
     End Function
 
@@ -1934,22 +1538,7 @@ intenta_otravz:
                  " where " & CampoCond & _
                  " = '" & ValorFiltro & "'"
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(Cadena, cx_MySQL_CentralAsync)
-        Dim ciclo As Integer = 0
-        Try
-intenta_otravz:
-            If cx_MySQL_CentralAsync.State = ConnectionState.Closed Then cx_MySQL_CentralAsync.Open()
-            cmm_Comando.ExecuteNonQuery()
-        Catch ex As Exception
-            ciclo = ciclo + 1
-            If ciclo = 3 Then
-                AgregarLog(500, ex.Message & ", Error al actualizar registro central Async: " & Cadena)
-                NotificarDesconexionCentral("Error al actualizar central: " & ex.Message)
-                Exit Try
-            End If
-            GoTo intenta_otravz
-        End Try
-        Return True
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsync, Cadena, "UPDATE")
 
     End Function
 
@@ -1981,54 +1570,15 @@ intenta_otravz:
 
             Return True
         Catch ex As Exception
-            LogEventos.Escribir("Error Test_MySQL_CentralAsync: " & ex.Message)
+            AgregarLog(500, "Error Test_MySQL_CentralAsync: " & ex.Message)
             Return False
         End Try
     End Function
 
-    Private Function Update_FotoSistema_CentralAsync(ByVal Campo As String, ByVal Tabla As String, _
-                                       ByVal IdCampo As String, ByVal IdValor As String, _
-                                       ByVal Imagen As Byte()) As Boolean
-
-        Try
-            Dim cmdtext As String
-            cmdtext = "UPDATE " & Tabla & " set " & Campo & "=?File where " & IdCampo & " = '" & IdValor & "'"
-            Dim cmd As New Global.MySqlConnector.MySqlCommand(cmdtext, cx_MySQL_CentralAsync)
-            Try
-                If cx_MySQL_CentralAsync.State = ConnectionState.Closed Then cx_MySQL_CentralAsync.Open()
-                cmd.Parameters.AddWithValue("?File", Imagen)
-                cmd.ExecuteNonQuery()
-                cmd.Parameters.Clear()
-            Catch ex As Exception
-                AgregarLog(500, ex.Message & ", Error al actualizar imagen central Async: " & IdValor)
-            End Try
-
-        Catch ex As Exception
-            Return False
-        End Try
-
-        Return True
-
-    End Function
 
     Public Function Delete_CentralAsync(ByVal Cadena As String) As Boolean
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(Cadena, cx_MySQL_CentralAsync)
-        Dim ciclo As Integer = 0
-        Try
-intenta_otravz:
-            If cx_MySQL_CentralAsync.State = ConnectionState.Closed Then cx_MySQL_CentralAsync.Open()
-            cmm_Comando.ExecuteNonQuery()
-        Catch ex As Exception
-
-            ciclo = ciclo + 1
-            If ciclo = 3 Then
-                AgregarLog(500, ex.Message & ". Error al eliminar registro: " & Cadena)
-                Exit Try
-            End If
-            GoTo intenta_otravz
-        End Try
-        Return True
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsync, Cadena, "DELETE")
 
     End Function
 
@@ -2037,29 +1587,7 @@ intenta_otravz:
 
     Public Function Insert_CentralAsyncALM(ByVal query As String) As Boolean
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(query, cx_MySQL_CentralAsyncALM)
-        Dim ciclo As Integer = 0
-        Try
-intenta_otravz:
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then cx_MySQL_CentralAsyncALM.Open()
-            cmm_Comando.ExecuteNonQuery()
-        Catch ex As Exception
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then
-                ciclo = ciclo + 1
-                If ciclo = 3 Then
-                    AgregarLog(500, ex.Message & ", Error al insertar registro central ALM: " & query)
-                    NotificarDesconexionCentral("Error al insertar en central ALM: " & ex.Message)
-                    Exit Try
-                End If
-                GoTo intenta_otravz
-            Else
-                AgregarLog(500, ex.Message & ", Error al insertar registro central ALM: " & query)
-                Return False
-            End If
-            Return False
-        End Try
-
-        Return True
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsyncALM, query, "INSERT")
 
     End Function
 
@@ -2069,30 +1597,7 @@ intenta_otravz:
         Cadena = "Insert into " & NomTabla & _
                  " SET " & ValorSET
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(Cadena, cx_MySQL_CentralAsyncALM)
-        Dim ciclo As Integer = 0
-
-        Try
-intenta_otravz:
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then cx_MySQL_CentralAsyncALM.Open()
-            cmm_Comando.ExecuteNonQuery()
-        Catch ex As Exception
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then
-                ciclo = ciclo + 1
-                If ciclo = 3 Then
-                    AgregarLog(500, ex.Message & ", Error al insertar registro central AsyncALM: " & Cadena)
-                    NotificarDesconexionCentral("Error al insertar registro en central AsyncALM: " & ex.Message)
-                    Exit Try
-                End If
-                GoTo intenta_otravz
-            Else
-                AgregarLog(500, ex.Message & ", Error al insertar registro central: " & Cadena)
-                Return False
-            End If
-            Return False
-        End Try
-
-        Return True
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsyncALM, Cadena, "INSERT")
 
     End Function
 
@@ -2138,29 +1643,7 @@ intenta_otravz:
 
     Public Function Update_CentralAsyncALM(ByVal Cadena As String) As Boolean
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(Cadena, cx_MySQL_CentralAsyncALM)
-        Dim ciclo As Integer = 0
-        Try
-intenta_otravz:
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then cx_MySQL_CentralAsyncALM.Open()
-            cmm_Comando.ExecuteNonQuery()
-
-        Catch ex As Exception
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then
-                ciclo = ciclo + 1
-                If ciclo = 3 Then
-                    AgregarLog(500, ex.Message & ", Error al actualizar registro central AsyncALM: " & Cadena)
-                    NotificarDesconexionCentral("Error al actualizar central AsyncALM: " & ex.Message)
-                    Exit Try
-                End If
-                GoTo intenta_otravz
-            Else
-                AgregarLog(500, ex.Message & ", Error al actualizar registro central AsyncALM: " & Cadena)
-                Return False
-            End If
-        End Try
-        Return True
-
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsyncALM, Cadena, "UPDATE")
     End Function
 
     Public Function Update_CentralAsyncALM(ByVal NomTabla As String, ByVal ValorSET As String, ByVal CampoCond As String, ByVal ValorFiltro As String) As Boolean
@@ -2171,29 +1654,7 @@ intenta_otravz:
                  " where " & CampoCond & _
                  " = '" & ValorFiltro & "'"
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(Cadena, cx_MySQL_CentralAsyncALM)
-        Dim ciclo As Integer = 0
-        Try
-intenta_otravz:
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then cx_MySQL_CentralAsyncALM.Open()
-            cmm_Comando.ExecuteNonQuery()
-        Catch ex As Exception
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then
-                ciclo = ciclo + 1
-                If ciclo = 3 Then
-                    AgregarLog(500, ex.Message & ", Error al actualizar registro central AsyncALM: " & Cadena)
-                    NotificarDesconexionCentral("Error al actualizar central AsyncALM: " & ex.Message)
-                    Exit Try
-                End If
-                GoTo intenta_otravz
-            Else
-                AgregarLog(500, ex.Message & ", Error al actualizar registro central: " & Cadena)
-                Return False
-            End If
-            Return False
-        End Try
-        Return True
-
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsyncALM, Cadena, "UPDATE")
     End Function
 
     Public Function Test_MySQL_CentralAsyncALM(ByVal str_ConStr As String) As Boolean
@@ -2224,59 +1685,14 @@ intenta_otravz:
 
             Return True
         Catch ex As Exception
-            LogEventos.Escribir("Error Test_MySQL_CentralAsyncALM: " & ex.Message)
+            AgregarLog(500, "Error Test_MySQL_CentralAsyncALM: " & ex.Message)
             Return False
         End Try
-    End Function
-
-    Private Function Update_FotoSistema_CentralAsyncALM(ByVal Campo As String, ByVal Tabla As String, _
-                                       ByVal IdCampo As String, ByVal IdValor As String, _
-                                       ByVal Imagen As Byte()) As Boolean
-
-        Try
-            Dim cmdtext As String
-            cmdtext = "UPDATE " & Tabla & " set " & Campo & "=?File where " & IdCampo & " = '" & IdValor & "'"
-            Dim cmd As New Global.MySqlConnector.MySqlCommand(cmdtext, cx_MySQL_CentralAsyncALM)
-            Try
-                If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then cx_MySQL_CentralAsyncALM.Open()
-                cmd.Parameters.AddWithValue("?File", Imagen)
-                cmd.ExecuteNonQuery()
-                cmd.Parameters.Clear()
-            Catch ex As Exception
-                AgregarLog(500, ex.Message & ", Error al actualizar imagen central Async: " & IdValor)
-            End Try
-
-        Catch ex As Exception
-            Return False
-        End Try
-
-        Return True
-
     End Function
 
     Public Function Delete_CentralAsyncALM(ByVal Cadena As String) As Boolean
 
-        Dim cmm_Comando As New Global.MySqlConnector.MySqlCommand(Cadena, cx_MySQL_CentralAsyncALM)
-        Dim ciclo As Integer = 0
-        Try
-intenta_otravz:
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then cx_MySQL_CentralAsyncALM.Open()
-            cmm_Comando.ExecuteNonQuery()
-        Catch ex As Exception
-
-            If cx_MySQL_CentralAsyncALM.State = ConnectionState.Closed Then
-                ciclo = ciclo + 1
-                If ciclo = 3 Then
-                    AgregarLog(500, ex.Message & ". Error al eliminar registro: " & Cadena)
-                    Exit Try
-                End If
-                GoTo intenta_otravz
-            Else
-                AgregarLog(500, ex.Message & ". Error al eliminar registro: " & Cadena)
-                Return False
-            End If
-        End Try
-        Return True
+        Return EjecutarEscrituraCentral(cx_MySQL_CentralAsyncALM, Cadena, "DELETE")
 
     End Function
 
@@ -2297,7 +1713,7 @@ intenta_otravz:
                 If ciclo = 3 Then
                     AgregarLog(500, ex.Message & ", Error al insertar registro central: " & query)
                     NotificarDesconexionCentral("Error al insertar en central: " & ex.Message)
-                    Exit Try
+                    Return False
                 End If
                 GoTo intenta_otravz
             Else
@@ -2330,7 +1746,7 @@ intenta_otravz:
                 If ciclo = 3 Then
                     AgregarLog(500, ex.Message & ", Error al insertar registro central: " & Cadena)
                     NotificarDesconexionCentral("Error al insertar registro en central: " & ex.Message)
-                    Exit Try
+                    Return False
                 End If
                 GoTo intenta_otravz
             Else
@@ -2399,7 +1815,7 @@ intenta_otravz:
                 If ciclo = 3 Then
                     AgregarLog(500, ex.Message & ", Error al actualizar registro central: " & Cadena)
                     NotificarDesconexionCentral("Error al actualizar central: " & ex.Message)
-                    Exit Try
+                    Return False
                 End If
                 GoTo intenta_otravz
             Else
@@ -2431,7 +1847,7 @@ intenta_otravz:
                 If ciclo = 3 Then
                     AgregarLog(500, ex.Message & ", Error al actualizar registro central: " & Cadena)
                     NotificarDesconexionCentral("Error al actualizar central: " & ex.Message)
-                    Exit Try
+                    Return False
                 End If
                 GoTo intenta_otravz
             Else
@@ -2471,7 +1887,7 @@ intenta_otravz:
 
             Return True
         Catch ex As Exception
-            LogEventos.Escribir("Error Test_MySQL_Central: " & ex.Message)
+            AgregarLog(500, "Error Test_MySQL_Central: " & ex.Message)
             Return False
         End Try
     End Function
@@ -2561,7 +1977,7 @@ intenta_otravz:
                 ciclo = ciclo + 1
                 If ciclo = 3 Then
                     AgregarLog(500, ex.Message & ". Error al eliminar registro: " & Cadena)
-                    Exit Try
+                    Return False
                 End If
                 GoTo intenta_otravz
             Else
@@ -2827,7 +2243,7 @@ intenta_otravz:
                 ciclo = ciclo + 1
                 If ciclo = 3 Then
                     AgregarLog(500, ex.Message & ", Error al actualizar registro local Async: " & Cadena)
-                    Exit Try
+                    Return False
                 End If
                 GoTo intenta_otravz
             Else
@@ -2852,7 +2268,7 @@ intenta_otravz:
                 ciclo = ciclo + 1
                 If ciclo = 3 Then
                     AgregarLog(500, ex.Message & ", Error al actualizar registro local Async: " & Cadena)
-                    Exit Try
+                    Return False
                 End If
                 GoTo intenta_otravz
             Else
@@ -3034,7 +2450,7 @@ intenta_otravz:
                 ciclo = ciclo + 1
                 If ciclo = 3 Then
                     AgregarLog(500, ex.Message & ", Error al actualizar registro local AsyncALM: " & Cadena)
-                    Exit Try
+                    Return False
                 End If
                 GoTo intenta_otravz
             Else
@@ -3059,7 +2475,7 @@ intenta_otravz:
                 ciclo = ciclo + 1
                 If ciclo = 3 Then
                     AgregarLog(500, ex.Message & ", Error al actualizar registro local AsyncALM: " & Cadena)
-                    Exit Try
+                    Return False
                 End If
                 GoTo intenta_otravz
             Else
@@ -3168,13 +2584,13 @@ intenta_otravz:
                 Me.Text = Me.Text & " " & Application.ProductVersion
                 chkActivar.Checked = True
 
-                'Proceso en segundo plano
-                IniciarProcesosSP()
+                ReiniciarProcesoSP()
 
             Else
                 Me.Text = Me.Text & " " & Application.ProductVersion
                 chkActivar.Checked = True
                 Me.NotificarDesconexionCentral("No fue posible conectar al servidor central al iniciar.")
+                ReiniciarProcesoSP()
             End If
 
         Else
