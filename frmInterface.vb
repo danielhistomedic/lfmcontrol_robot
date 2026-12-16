@@ -541,6 +541,12 @@ Public Class frmInterface
                 End Try
 
                 Try
+                    Me.ExportarAdjuntosSeguimiento()
+                Catch ex As Exception
+                    LogEventos.Escribir("ExportarAdjuntosSeguimiento. " & ex.Message)
+                End Try
+
+                Try
                     Me.ExportarAdjuntosAlmacen()
                 Catch ex As Exception
                     LogEventos.Escribir("ExportarAdjuntosAlmacen. " & ex.Message)
@@ -3414,6 +3420,79 @@ intenta_otravz:
 
     End Sub
 
+    ''' <summary>
+    ''' Carga al hosting los archivos pendientes de tb_ventas_seguimiento_adjuntos.
+    ''' </summary>
+    Public Sub ExportarAdjuntosSeguimiento()
+
+        Const tabla As String = "tb_ventas_seguimiento_adjuntos"
+        Const funcion As String = "ExportarAdjuntosSeguimiento"
+
+        Try
+            Dim query As String = "SELECT id, nombre_archivo_ftp FROM tb_ventas_seguimiento_adjuntos WHERE sinc = 1"
+            Dim dt As DataTable = tb_Recordset_MySQL_local(query)
+            If dt Is Nothing OrElse dt.Rows.Count = 0 Then Return
+
+            Dim rawIp As String = Me.FTP_IP
+            If String.IsNullOrWhiteSpace(rawIp) Then rawIp = IpServidor
+            If String.IsNullOrWhiteSpace(rawIp) Then rawIp = "127.0.0.1"
+            rawIp = rawIp.Replace("ftp://", "").Replace("ftps://", "").Replace("http://", "").Trim("/"c, " "c)
+            If String.IsNullOrWhiteSpace(rawIp) Then rawIp = "127.0.0.1"
+
+            Dim localFtpHost As String = "ftp://" & rawIp
+            Dim ftpLocalClient As New FtpClient(localFtpHost, Me.FTP_USUARIO, Me.FTP_PASSWORD)
+            Dim tempFolder As String = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HistoMedic_Temp")
+            If Not System.IO.Directory.Exists(tempFolder) Then
+                System.IO.Directory.CreateDirectory(tempFolder)
+            End If
+
+            For Each row As DataRow In dt.Rows
+                Dim idRegistro As Object = If(row.IsNull("id"), "N/A", row("id"))
+                Dim nombreArchivo As String = If(row.IsNull("nombre_archivo_ftp"), "", Convert.ToString(row("nombre_archivo_ftp")).Trim())
+                If String.IsNullOrWhiteSpace(nombreArchivo) Then Continue For
+
+                Dim nombreArchivoLimpio As String = System.IO.Path.GetFileName(nombreArchivo)
+                If String.IsNullOrWhiteSpace(nombreArchivoLimpio) Then Continue For
+
+                Dim rutaTemporalLocal As String = System.IO.Path.Combine(tempFolder, "seguimiento_" & idRegistro.ToString() & "_" & nombreArchivoLimpio)
+                Try
+                    Dim rutaRemotaLocal As String = localFtpHost & "/TB_VENTAS/" & nombreArchivoLimpio
+                    Dim descargado As Boolean = ftpLocalClient.DescargarArchivo(rutaRemotaLocal, rutaTemporalLocal)
+                    If Not descargado OrElse Not System.IO.File.Exists(rutaTemporalLocal) Then
+                        RegistrarErrorAdjunto(funcion, idRegistro, nombreArchivoLimpio, "NoEncontrado", "No se pudo descargar de TB_VENTAS. Se mantiene sinc = 1.")
+                        Continue For
+                    End If
+
+                    If New System.IO.FileInfo(rutaTemporalLocal).Length = 0 Then
+                        RegistrarErrorAdjunto(funcion, idRegistro, nombreArchivoLimpio, "ArchivoVacio", "El archivo tiene tamaño 0 bytes. Se mantiene sinc = 1.")
+                        Continue For
+                    End If
+
+                    If SubirArchivoHosting(rutaTemporalLocal, nombreArchivoLimpio, "/sistema.lfmcontrol.com.mx/Assets/files/ventas/") Then
+                        If ActualizarSincronizadoLocal(tabla, "id", idRegistro) Then
+                            LogEventos.Escribir(String.Format("{0} - ID: {1} - Archivo: {2} - Cargado y actualizado sinc = 0.", funcion, idRegistro, nombreArchivoLimpio))
+                        Else
+                            RegistrarErrorAdjunto(funcion, idRegistro, nombreArchivoLimpio, "BaseDatos", "Archivo cargado, pero falló el UPDATE sinc = 0.")
+                        End If
+                    Else
+                        RegistrarErrorAdjunto(funcion, idRegistro, nombreArchivoLimpio, "FTPHosting", "Falló la carga al hosting. Se mantiene sinc = 1.")
+                    End If
+                Catch exRow As Exception
+                    RegistrarErrorAdjunto(funcion, idRegistro, nombreArchivoLimpio, "Excepcion", exRow.Message & ". Se mantiene sinc = 1.")
+                Finally
+                    Try
+                        If System.IO.File.Exists(rutaTemporalLocal) Then System.IO.File.Delete(rutaTemporalLocal)
+                    Catch exClean As Exception
+                        LogEventos.Escribir(String.Format("{0} - ID: {1} - Error al eliminar archivo temporal: {2}", funcion, idRegistro, exClean.Message))
+                    End Try
+                End Try
+            Next
+        Catch ex As Exception
+            LogEventos.Escribir("Error general en ExportarAdjuntosSeguimiento: " & ex.Message)
+        End Try
+
+    End Sub
+
     Private Function SubirArchivoHosting(rutaLocal As String, nombreArchivoRemoto As String, FTP_CARPETA As String) As Boolean
 
         Dim ftp As New FTPHosting()
@@ -4066,7 +4145,7 @@ intenta_otravz:
                 "WHERE c.enviado = 0 and c.omitir_informe = 0 " & _
                 "  AND (cd.precio_unitario = 0 OR cd.precio_unitario IS NULL) " & _
                 "  AND (v.estatus_proyecto_id IS NULL OR v.estatus_proyecto_id <> 2) " & _
-                "  AND (v.activo IS NULL OR v.activo <> 'CERRADO') " & _
+                "  AND UPPER(TRIM(COALESCE(v.activo, 'ACTIVO'))) <> 'CERRADO' " & _
                 "  AND v.clasificacion_proyecto_id IN (" & String.Join(",", paramNames) & ") " & _
                 "ORDER BY cp.clasificacion, COALESCE(p.cDatGenRazonSocial, p.cDatGenNombreAbreviado, 'PROVEEDOR NO ASIGNADO'), c.folio_solicitud, cd.id;"
 
