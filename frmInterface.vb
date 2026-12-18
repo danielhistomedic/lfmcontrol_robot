@@ -3569,6 +3569,7 @@ intenta_otravz:
                 "  AND (cd.precio_unitario = 0 OR cd.precio_unitario IS NULL) " & _
                 "  AND (v.estatus_proyecto_id IS NULL OR v.estatus_proyecto_id <> 2) " & _
                 "  AND UPPER(TRIM(COALESCE(v.activo, 'ACTIVO'))) <> 'CERRADO' " & _
+            "  AND COALESCE(v.enviada, 0) <> 3 " & _
                 "  AND v.clasificacion_proyecto_id IN (" & String.Join(",", paramNames) & ") " & _
                 "ORDER BY cp.clasificacion, COALESCE(p.cDatGenRazonSocial, p.cDatGenNombreAbreviado, 'PROVEEDOR NO ASIGNADO'), c.folio_solicitud, cd.id;"
 
@@ -3597,7 +3598,10 @@ intenta_otravz:
             End Try
 
             ' 5. Enviar correo a los destinatarios configurados con copia (CC) a directivos
-            Dim enviadoExitoso As Boolean = EnviarCorreoNotificacionHTML(destinatarios, asunto, htmlCuerpo, correosDirectivos)
+            Dim grupo = If(String.Equals(tipoNotificacion, "Diversos", StringComparison.OrdinalIgnoreCase), "Diversos", "Flowserve")
+            Dim excel = CrearExcelPendientes(dtPartidas, grupo)
+            Dim archivo = "Cotizaciones_Pendientes_" & grupo & "_" & Date.Today.ToString("yyyyMMdd") & ".xlsx"
+            Dim enviadoExitoso As Boolean = EnviarCorreoNotificacionHTML(destinatarios, asunto, htmlCuerpo, correosDirectivos, excel, archivo)
 
             If enviadoExitoso Then
                 ' 6. Actualizar fecha_ultima_notifica en cat_consultorio para evitar duplicados
@@ -4120,7 +4124,9 @@ intenta_otravz:
     ''' Envía un correo electrónico en formato HTML a múltiples destinatarios usando Chilkat MailMan.
     ''' No muestra cuadros de diálogo interactivos (MsgBox) y registra cualquier error en logs.
     ''' </summary>
-    Private Function EnviarCorreoNotificacionHTML(ByVal destinatarios As String, ByVal asunto As String, ByVal cuerpoHtml As String, Optional ByVal correosCopia As String = "") As Boolean
+    Private Function EnviarCorreoNotificacionHTML(ByVal destinatarios As String, ByVal asunto As String, ByVal cuerpoHtml As String,
+                                                  Optional ByVal correosCopia As String = "", Optional ByVal excel As Byte() = Nothing,
+                                                  Optional ByVal archivo As String = "") As Boolean
         Try
             Dim mailman As New Chilkat.MailMan()
             Dim success As Boolean = mailman.UnlockComponent("MAIL87654321_3C7B9122j163")
@@ -4152,6 +4158,12 @@ intenta_otravz:
             Dim email As New Chilkat.Email()
             email.Subject = asunto
             email.AddHtmlAlternativeBody(cuerpoHtml)
+            If excel IsNot Nothing Then
+                If Not email.AddDataAttachment2(archivo, excel, TipoExcel) Then
+                    LogEventos.Escribir("No se pudo adjuntar el Excel de partidas pendientes: " & archivo)
+                    Return False
+                End If
+            End If
 
             Dim remitenteNombre As String = If(Not IsDBNull(rowSmtp("cremitente")) AndAlso Not String.IsNullOrWhiteSpace(rowSmtp("cremitente").ToString()), rowSmtp("cremitente").ToString().Trim(), "LFM Control Robot")
             Dim remitenteCorreo As String = rowSmtp("cdireccion").ToString().Trim()
@@ -4256,6 +4268,25 @@ intenta_otravz:
         Public Property Activo As String = "ACTIVO"
         Public Property MotivoCancelacion As String = ""
         Public Property Seguimientos As New List(Of ItemSeguimientoProyecto)()
+        Public Property FechaPausa As DateTime?
+        Public Property DiasPausa As Integer?
+        Public Property MotivoPausa As String = ""
+        Public Property SemaforoPausa As String = "GRIS"
+        Public Property Proveedores As String = ""
+        Public Property PartidasSinPrecio As Integer
+
+        Public ReadOnly Property EsPausado As Boolean
+            Get
+                Return Enviada = 3 AndAlso Not EsCanceladoODeclinado
+            End Get
+        End Property
+
+        Public ReadOnly Property EnSeguimientoActivo As Boolean
+            Get
+                Return Not EsPausado AndAlso Not EsCanceladoODeclinado
+            End Get
+        End Property
+
 
         Public ReadOnly Property PendienteCotizacionInterna As Boolean
             Get
@@ -4305,6 +4336,85 @@ intenta_otravz:
         Public Property UsuarioNombre As String
         Public Property Detalle As String
     End Class
+
+    Private Sub EvaluarPausa(proyecto As ItemProyectoInforme)
+        ' El historial se carga en orden de registro. Una reactivación puede ir seguida de otra pausa.
+        Dim pausa = proyecto.Seguimientos.LastOrDefault(Function(s) _
+            s.Detalle.StartsWith("Pausa de Proyecto de Venta.", StringComparison.OrdinalIgnoreCase) OrElse
+            s.Detalle.StartsWith("Cambio de cancelación a pausa de Proyecto de Venta.", StringComparison.OrdinalIgnoreCase))
+        If pausa Is Nothing Then Return
+
+        Dim inicio = pausa.Detalle.IndexOf("Motivo:", StringComparison.OrdinalIgnoreCase)
+        If inicio >= 0 Then proyecto.MotivoPausa = pausa.Detalle.Substring(inicio + "Motivo:".Length).Trim()
+        If pausa.Fecha = DateTime.MinValue OrElse pausa.Fecha.Date > Date.Today Then Return
+
+        proyecto.FechaPausa = pausa.Fecha
+        Dim dias As Integer = CalcularDiasHabiles(pausa.Fecha, Date.Today)
+        proyecto.DiasPausa = dias
+        proyecto.SemaforoPausa = If(dias <= 5, "VERDE", If(dias <= 10, "AMARILLO", "ROJO"))
+    End Sub
+
+    Private Function ResumenPausasHtml(pausados As List(Of ItemProyectoInforme), Optional porClasificacion As Boolean = False) As String
+        Dim sb As New System.Text.StringBuilder()
+        sb.AppendFormat("<div style='margin:10px 0 16px;padding:12px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;font-size:12px'><strong>Proyectos pausados ({0})</strong>", pausados.Count)
+        sb.AppendFormat(" &nbsp; <strong style='color:#166534'>Verdes (0–5 días): {0}</strong>", pausados.Where(Function(p) p.SemaforoPausa = "VERDE").Count())
+        sb.AppendFormat(" &nbsp; <strong style='color:#92400e'>Amarillos (6–10): {0}</strong>", pausados.Where(Function(p) p.SemaforoPausa = "AMARILLO").Count())
+        sb.AppendFormat(" &nbsp; <strong style='color:#b91c1c'>Rojos críticos (11+): {0}</strong>", pausados.Where(Function(p) p.SemaforoPausa = "ROJO").Count())
+        sb.AppendFormat(" &nbsp; <strong style='color:#475569'>Sin fecha: {0}</strong>", pausados.Where(Function(p) p.SemaforoPausa = "GRIS").Count())
+        If pausados.Count > 0 Then
+            sb.Append("<div style='margin-top:6px'>Días hábiles en pausa")
+            For Each moneda In pausados.GroupBy(Function(p) p.MonedaSiglas)
+                sb.AppendFormat(" &nbsp; | &nbsp; {0} ${1:N2}", WebUtility.HtmlEncode(moneda.Key), moneda.Sum(Function(p) p.TotalMonto))
+            Next
+            sb.Append("</div>")
+            If porClasificacion Then
+                For Each grupo In pausados.GroupBy(Function(p) p.ClasificacionNombre)
+                    sb.AppendFormat("<div>{0} &bull; {1} en pausa</div>", WebUtility.HtmlEncode(grupo.Key), grupo.Count())
+                Next
+            End If
+        End If
+        Return sb.Append("</div>").ToString()
+    End Function
+
+    Private Function DetallePausasHtml(pausados As List(Of ItemProyectoInforme), Optional compras As Boolean = False, Optional ejecutivo As Boolean = False) As String
+        Dim sb As New System.Text.StringBuilder()
+        sb.AppendFormat("<h3 style='color:#1e3a8a;font-size:16px;margin:20px 0 10px'>Proyectos pausados ({0})</h3>", pausados.Count)
+        If pausados.Count = 0 Then Return sb.Append("<p>Sin proyectos en pausa.</p>").ToString()
+
+        For Each p In pausados.OrderByDescending(Function(x) x.DiasPausa.GetValueOrDefault(-1)).ThenBy(Function(x) x.ProyectoId)
+            Dim color As String = "#475569"
+            Dim accion As String = "Verificar la fecha de pausa"
+            Select Case p.SemaforoPausa
+                Case "ROJO"
+                    color = "#b91c1c"
+                    accion = "Definir continuidad"
+                Case "AMARILLO"
+                    color = "#92400e"
+                    accion = "Revisar situación"
+                Case "VERDE"
+                    color = "#166534"
+                    accion = "Mantener en observación"
+            End Select
+            Dim fecha = If(p.FechaPausa.HasValue, p.FechaPausa.Value.ToString("dd/MM/yyyy"), "Sin fecha registrada")
+            Dim antiguedad = If(p.DiasPausa.HasValue, p.DiasPausa.Value.ToString() & " días hábiles", "Sin fecha")
+            sb.AppendFormat("<div style='padding:12px;margin:8px 0;background:#f8fafc;border-left:4px solid {0};font-size:12px;line-height:1.6;color:#1e293b'>", color)
+            sb.AppendFormat("<strong style='color:{0}'>{1} &bull; {2}</strong> &nbsp; {3}<br>", color, p.SemaforoPausa, antiguedad, accion)
+            sb.AppendFormat("<strong>{0} &bull; {1}</strong><br>{2} &bull; {3} &bull; {4}<br>", WebUtility.HtmlEncode(p.ProyectoId), WebUtility.HtmlEncode(p.Titulo),
+                            WebUtility.HtmlEncode(p.ClienteNombre), WebUtility.HtmlEncode(p.ClasificacionNombre), WebUtility.HtmlEncode(p.EstatusNombre))
+            sb.AppendFormat("Vendedor: {0} &bull; {1} ${2:N2}<br>", WebUtility.HtmlEncode(p.VendedorNombre), WebUtility.HtmlEncode(p.MonedaSiglas), p.TotalMonto)
+            sb.AppendFormat("<strong>Pausa desde {0}</strong> &bull; {1}", fecha, WebUtility.HtmlEncode(If(String.IsNullOrWhiteSpace(p.MotivoPausa), "Sin motivo registrado", p.MotivoPausa)))
+            If compras Then
+                sb.AppendFormat("<br>Proveedores: {0} &bull; Solicitudes: {1} &bull; Partidas sin precio: {2}", WebUtility.HtmlEncode(If(String.IsNullOrWhiteSpace(p.Proveedores), "Sin asignar", p.Proveedores)), p.TotalSolicitudesProveedor, p.PartidasSinPrecio)
+            End If
+            Dim ultimo = p.Seguimientos.LastOrDefault()
+            If ejecutivo AndAlso ultimo IsNot Nothing Then
+                sb.AppendFormat("<br>Último seguimiento ({0}): {1}", If(ultimo.Fecha = DateTime.MinValue, "sin fecha", ultimo.Fecha.ToString("dd/MM/yyyy")), WebUtility.HtmlEncode(ultimo.Detalle))
+            End If
+            sb.Append("</div>")
+        Next
+        Return sb.ToString()
+    End Function
+
 
     ''' <summary>
     ''' Rutina principal para generar y notificar diariamente al personal directivo y jefes de área
@@ -4419,9 +4529,18 @@ intenta_otravz:
     ''' Consulta y procesa todos los proyectos a partir del 24/08/2026 y hasta la etapa 7.
     ''' Calcula fechas de último movimiento, fechas compromiso, días de inactividad y evalúa el semáforo.
     ''' </summary>
-    Private Function ConsultarProyectosSeguimiento() As List(Of ItemProyectoInforme)
+    Private Function ConsultarProyectosSeguimiento(Optional soloPausados As Boolean = False, Optional incluirCompras As Boolean = False) As List(Of ItemProyectoInforme)
         Dim resultado As New List(Of ItemProyectoInforme)()
 
+        Dim filtroPausados = If(soloPausados, " AND v.enviada = 3 AND v.estatus_proyecto_id <> 2 AND v.activo = 'ACTIVO' ", "")
+        Dim camposCompras As String = ""
+        If incluirCompras Then
+            camposCompras =
+                "  (SELECT COUNT(*) FROM tb_compras_cotizaciones c JOIN tb_compras_cotizaciones_detalle cd ON c.id = cd.cotizacion_id " &
+                "   WHERE c.venta_id = v.id AND COALESCE(cd.precio_unitario, 0) = 0) AS partidas_sin_precio, " &
+                "  (SELECT GROUP_CONCAT(DISTINCT COALESCE(p.cDatGenNombreAbreviado, p.cDatGenRazonSocial) SEPARATOR ', ') " &
+                "   FROM tb_compras_cotizaciones c LEFT JOIN tb_proveedores p ON c.proveedor_id = p.icveProveedor WHERE c.venta_id = v.id) AS proveedores_nombres, "
+        End If
         Dim sqlQuery As String =
             "SELECT " & _
             "  v.id AS venta_id, " & _
@@ -4455,6 +4574,7 @@ intenta_otravz:
             "  (SELECT COUNT(*) FROM tb_compras_cotizaciones com WHERE com.venta_id = v.id) AS total_solicitudes_proveedor, " & _
             "  (SELECT COUNT(*) FROM tb_compras_cotizaciones com WHERE com.venta_id = v.id AND com.enviado = 1) AS total_solicitudes_proveedor_enviadas, " & _
             "  COALESCE(v.activo, 'ACTIVO') AS activo, " & _
+            camposCompras & _
             "  COALESCE(v.motivo_cancelacion, '') AS motivo_cancelacion " & _
             "FROM tb_ventas v " & _
             "LEFT JOIN cat_clasificacion_proyectos cp ON v.clasificacion_proyecto_id = cp.id " & _
@@ -4464,6 +4584,7 @@ intenta_otravz:
             "LEFT JOIN cat_tipos_cambio tc ON v.moneda_id = tc.id " & _
             "WHERE v.estatus_proyecto_id <= 7 " & _
             "  AND v.fecha >= '2026-08-24' " & _
+            filtroPausados & _
             "ORDER BY cliente_nombre, vendedor_nombre, cp.clasificacion, v.id DESC;"
 
         Dim dtProyectos As DataTable = tb_Recordset_MySQL_local(sqlQuery)
@@ -4512,6 +4633,15 @@ intenta_otravz:
             item.TotalSolicitudesProveedor = If(Not IsDBNull(r("total_solicitudes_proveedor")), Convert.ToInt32(r("total_solicitudes_proveedor")), 0)
             item.TotalSolicitudesProveedorEnviadas = If(Not IsDBNull(r("total_solicitudes_proveedor_enviadas")), Convert.ToInt32(r("total_solicitudes_proveedor_enviadas")), 0)
             item.Enviada = If(Not IsDBNull(r("enviada")), Convert.ToInt32(r("enviada")), 0)
+            If incluirCompras Then
+                item.Proveedores = r("proveedores_nombres").ToString()
+                item.PartidasSinPrecio = Convert.ToInt32(r("partidas_sin_precio"))
+            End If
+            If item.EsPausado Then
+                item.Semaforo = "PAUSADO"
+                resultado.Add(item)
+                Continue For
+            End If
 
             ' Cálculo de Fecha de Último Movimiento
             Dim fechasMov As New List(Of DateTime)()
@@ -4622,8 +4752,8 @@ intenta_otravz:
             resultado.Add(item)
         Next
 
-        ' Cargar historial de seguimiento registrado en bitácora para proyectos declinados o cancelados
-        Dim proyectosConSeguimiento = resultado.Where(Function(p) p.EsCanceladoODeclinado).ToList()
+        ' Cargar la bitácora de proyectos pausados, declinados y cancelados.
+        Dim proyectosConSeguimiento = resultado.Where(Function(p) p.EsCanceladoODeclinado OrElse p.EsPausado).ToList()
         If proyectosConSeguimiento.Count > 0 Then
             Dim idsVenta = String.Join(",", proyectosConSeguimiento.Select(Function(p) p.VentaId.ToString()))
             Dim sqlSeg As String = String.Format(
@@ -4658,6 +4788,9 @@ intenta_otravz:
             End If
         End If
 
+        For Each pausado In resultado.Where(Function(p) p.EsPausado)
+            EvaluarPausa(pausado)
+        Next
         Return resultado
     End Function
 
@@ -4888,7 +5021,7 @@ intenta_otravz:
             Else
                 sqlSnap = String.Format("SELECT * FROM tb_informe_proyectos_historico WHERE fecha = (SELECT MAX(fecha) FROM tb_informe_proyectos_historico WHERE fecha <= DATE_SUB(CURDATE(), INTERVAL {0} DAY))", diasAtras)
             End If
-            Return tb_Recordset_MySQL_local(sqlSnap)
+            Return tb_Recordset_MySQL_local(sqlSnap & " AND semaforo <> 'PAUSADO'")
         Catch ex As Exception
             LogEventos.Escribir("Error en ObtenerSnapshotHistorico: " & ex.Message)
             Return Nothing
@@ -4904,14 +5037,17 @@ intenta_otravz:
         Dim sb As New System.Text.StringBuilder()
 
         ' Métricas globales
+        Dim pausados = proyectos.Where(Function(p) p.EsPausado).ToList()
+        Dim activos = proyectos.Where(Function(p) p.EnSeguimientoActivo).ToList()
+        Dim sinPausados = proyectos.Where(Function(p) Not p.EsPausado).ToList()
         Dim totalProyectos As Integer = proyectos.Count
-        Dim verdesCount As Integer = proyectos.Where(Function(p) p.Semaforo = "VERDE").Count()
-        Dim amarillosCount As Integer = proyectos.Where(Function(p) p.Semaforo = "AMARILLO").Count()
-        Dim rojosCount As Integer = proyectos.Where(Function(p) p.Semaforo = "ROJO").Count()
+        Dim verdesCount As Integer = activos.Where(Function(p) p.Semaforo = "VERDE").Count()
+        Dim amarillosCount As Integer = activos.Where(Function(p) p.Semaforo = "AMARILLO").Count()
+        Dim rojosCount As Integer = activos.Where(Function(p) p.Semaforo = "ROJO").Count()
 
-        Dim pctVerdes As Double = If(totalProyectos > 0, Math.Round((CDbl(verdesCount) / CDbl(totalProyectos)) * 100.0, 1), 0)
-        Dim pctAmarillos As Double = If(totalProyectos > 0, Math.Round((CDbl(amarillosCount) / CDbl(totalProyectos)) * 100.0, 1), 0)
-        Dim pctRojos As Double = If(totalProyectos > 0, Math.Round((CDbl(rojosCount) / CDbl(totalProyectos)) * 100.0, 1), 0)
+        Dim pctVerdes As Double = If(activos.Count > 0, Math.Round((CDbl(verdesCount) / CDbl(activos.Count)) * 100.0, 1), 0)
+        Dim pctAmarillos As Double = If(activos.Count > 0, Math.Round((CDbl(amarillosCount) / CDbl(activos.Count)) * 100.0, 1), 0)
+        Dim pctRojos As Double = If(activos.Count > 0, Math.Round((CDbl(rojosCount) / CDbl(activos.Count)) * 100.0, 1), 0)
 
         Dim totalMontoUSD As Double = proyectos.Where(Function(p) p.MonedaSiglas.Equals("USD", StringComparison.OrdinalIgnoreCase)).Sum(Function(p) p.TotalMonto)
         Dim totalMontoMXN As Double = proyectos.Where(Function(p) Not p.MonedaSiglas.Equals("USD", StringComparison.OrdinalIgnoreCase)).Sum(Function(p) p.TotalMonto)
@@ -4997,25 +5133,26 @@ intenta_otravz:
         sb.Append(GenerarResumenEjecutivoProyectosHtml(proyectos))
         sb.AppendLine("")
         sb.AppendLine("              <!-- 4. Pendientes Identificados y Contabilizados -->")
-        sb.Append(GenerarPendientesProyectosHtml(proyectos))
+        sb.Append(GenerarPendientesProyectosHtml(activos))
         sb.AppendLine("")
         sb.AppendLine("              <!-- 5. Antigüedad y Proyectos Destacados -->")
-        sb.Append(GenerarAntiguedadProyectosHtml(proyectos))
+        sb.Append(GenerarAntiguedadProyectosHtml(activos))
         sb.AppendLine("")
         sb.AppendLine("              <!-- 6. Análisis Ejecutivo Automático Inteligente -->")
         sb.Append(GenerarAnalisisEjecutivoTextoHtml(proyectos, dtSnapAyer))
         sb.AppendLine("")
         sb.AppendLine("              <!-- 7. Prioridades de Atención Inmediata -->")
-        sb.Append(GenerarPrioridadesAtencionHtml(proyectos))
+        sb.Append(GenerarPrioridadesAtencionHtml(activos))
         sb.AppendLine("")
         sb.AppendLine("              <!-- 8. Comparativo Histórico -->")
-        sb.Append(GenerarComparativoHistoricoHtml(proyectos, dtSnapAyer, dtSnap7Dias))
+        sb.Append(GenerarComparativoHistoricoHtml(sinPausados, dtSnapAyer, dtSnap7Dias))
         sb.AppendLine("")
         sb.AppendLine("              <!-- 9. Detalle Completo de Proyectos (Agrupado por Cliente) -->")
-        sb.Append(GenerarDetalleProyectosHtml(proyectos))
+        sb.Append(GenerarDetalleProyectosHtml(activos))
         sb.AppendLine("")
         sb.AppendLine("              <!-- 10. Apartado Exclusivo para Proyectos DECLINADOS -->")
         sb.Append(GenerarProyectosDeclinadosHtml(proyectos))
+        sb.Append(DetallePausasHtml(pausados, ejecutivo:=True))
         sb.AppendLine("")
         sb.AppendLine("            </div>")
         sb.AppendLine("")
@@ -5048,45 +5185,49 @@ intenta_otravz:
     Private Function GenerarResumenEjecutivoProyectosHtml(ByVal proyectos As List(Of ItemProyectoInforme)) As String
         Dim sb As New System.Text.StringBuilder()
 
-        Dim totalActivos As Integer = proyectos.Where(Function(p) Not p.EsCanceladoODeclinado).Count()
-        Dim nuevosHoy As Integer = proyectos.Where(Function(p) p.FechaCreacion.Date = DateTime.Now.Date AndAlso Not p.EsCanceladoODeclinado).Count()
-        Dim actualizadosHoy As Integer = proyectos.Where(Function(p) p.FechaUltimoMovimiento.Date = DateTime.Now.Date AndAlso Not p.EsCanceladoODeclinado).Count()
-        Dim sinMovimiento As Integer = proyectos.Where(Function(p) p.DiasSinMovimiento >= 4 AndAlso Not p.EsCanceladoODeclinado).Count()
-        Dim cerradosGanados As Integer = proyectos.Where(Function(p) (p.EstatusId = 6 OrElse p.EstatusId = 7) AndAlso Not p.EsCanceladoODeclinado).Count()
+        Dim pausados = proyectos.Where(Function(p) p.EsPausado).ToList()
+        Dim activos = proyectos.Where(Function(p) p.EnSeguimientoActivo).ToList()
+        Dim totalActivos As Integer = proyectos.Where(Function(p) p.EnSeguimientoActivo).Count()
+        Dim nuevosHoy As Integer = proyectos.Where(Function(p) p.FechaCreacion.Date = DateTime.Now.Date AndAlso p.EnSeguimientoActivo).Count()
+        Dim actualizadosHoy As Integer = proyectos.Where(Function(p) p.FechaUltimoMovimiento.Date = DateTime.Now.Date AndAlso p.EnSeguimientoActivo).Count()
+        Dim sinMovimiento As Integer = proyectos.Where(Function(p) p.DiasSinMovimiento >= 4 AndAlso p.EnSeguimientoActivo).Count()
+        Dim cerradosGanados As Integer = proyectos.Where(Function(p) (p.EstatusId = 6 OrElse p.EstatusId = 7) AndAlso p.EnSeguimientoActivo).Count()
         Dim canceladosDeclinados As Integer = proyectos.Where(Function(p) p.EsCanceladoODeclinado).Count()
         Dim totalCancelados As Integer = proyectos.Where(Function(p) p.EsCancelado).Count()
         Dim totalDeclinados As Integer = proyectos.Where(Function(p) p.EsDeclinado).Count()
 
-        Dim verdesCount As Integer = proyectos.Where(Function(p) p.Semaforo = "VERDE").Count()
-        Dim amarillosCount As Integer = proyectos.Where(Function(p) p.Semaforo = "AMARILLO").Count()
-        Dim rojosCount As Integer = proyectos.Where(Function(p) p.Semaforo = "ROJO").Count()
+        Dim verdesCount As Integer = activos.Where(Function(p) p.Semaforo = "VERDE").Count()
+        Dim amarillosCount As Integer = activos.Where(Function(p) p.Semaforo = "AMARILLO").Count()
+        Dim rojosCount As Integer = activos.Where(Function(p) p.Semaforo = "ROJO").Count()
 
-        Dim pctV As Double = If(proyectos.Count > 0, Math.Round((CDbl(verdesCount) / CDbl(proyectos.Count)) * 100.0, 1), 0)
-        Dim pctA As Double = If(proyectos.Count > 0, Math.Round((CDbl(amarillosCount) / CDbl(proyectos.Count)) * 100.0, 1), 0)
-        Dim pctR As Double = If(proyectos.Count > 0, Math.Round((CDbl(rojosCount) / CDbl(proyectos.Count)) * 100.0, 1), 0)
+        Dim pctV As Double = If(activos.Count > 0, Math.Round((CDbl(verdesCount) / CDbl(activos.Count)) * 100.0, 1), 0)
+        Dim pctA As Double = If(activos.Count > 0, Math.Round((CDbl(amarillosCount) / CDbl(activos.Count)) * 100.0, 1), 0)
+        Dim pctR As Double = If(activos.Count > 0, Math.Round((CDbl(rojosCount) / CDbl(activos.Count)) * 100.0, 1), 0)
 
         sb.AppendLine("    <div class=""sec-heading"" style=""font-size: 15px; font-weight: 700; color: #1e3a8a; margin: 20px 0 12px 0; padding-bottom: 6px; border-bottom: 2px solid #e2e8f0;"">&#128202; 1. Resumen Ejecutivo</div>")
 
         ' Cuadrícula de tarjetas de resumen
         sb.AppendLine("    <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" style=""width: 100%; border-collapse: separate; border-spacing: 6px; margin-bottom: 16px; background-color: #ffffff;"">")
         sb.AppendLine("      <tr>")
-        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 16.6%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Proyectos Activos</div><div style=""font-size: 16px; font-weight: 800; color: #0f172a;"">{0}</div></td>", totalActivos))
-        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 16.6%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Nuevos Hoy</div><div style=""font-size: 16px; font-weight: 800; color: #2563eb;"">{0}</div></td>", nuevosHoy))
-        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 16.6%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Actualizados Hoy</div><div style=""font-size: 16px; font-weight: 800; color: #059669;"">{0}</div></td>", actualizadosHoy))
-        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 16.6%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Sin Movimiento (&#8805;4d)</div><div style=""font-size: 16px; font-weight: 800; color: #d97706;"">{0}</div></td>", sinMovimiento))
-        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 16.6%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">En Colocación (OC)</div><div style=""font-size: 16px; font-weight: 800; color: #16a34a;"">{0}</div></td>", cerradosGanados))
-        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 16.6%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Cancelados / Declinados</div><div style=""font-size: 16px; font-weight: 800; color: #dc2626;"">{0} <span style=""font-size: 10px; font-weight: normal; color: #991b1b;"">({1} canc. / {2} decl.)</span></div></td>", canceladosDeclinados, totalCancelados, totalDeclinados))
+        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 14.28%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Proyectos Activos</div><div style=""font-size: 16px; font-weight: 800; color: #0f172a;"">{0}</div></td>", totalActivos))
+        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 14.28%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Nuevos Hoy</div><div style=""font-size: 16px; font-weight: 800; color: #2563eb;"">{0}</div></td>", nuevosHoy))
+        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 14.28%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Actualizados Hoy</div><div style=""font-size: 16px; font-weight: 800; color: #059669;"">{0}</div></td>", actualizadosHoy))
+        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 14.28%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Sin Movimiento (&#8805;4d)</div><div style=""font-size: 16px; font-weight: 800; color: #d97706;"">{0}</div></td>", sinMovimiento))
+        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 14.28%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">En Colocación (OC)</div><div style=""font-size: 16px; font-weight: 800; color: #16a34a;"">{0}</div></td>", cerradosGanados))
+        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 14.28%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Pausados</div><div style=""font-size: 16px; font-weight: 800; color: #1d4ed8;"">{0}</div></td>", pausados.Count))
+        sb.AppendLine(String.Format("        <td bgcolor=""#f8fafc"" style=""width: 14.28%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 6px; text-align: center;""><div style=""font-size: 10px; color: #64748b; font-weight: 700; text-transform: uppercase;"">Cancelados / Declinados</div><div style=""font-size: 16px; font-weight: 800; color: #dc2626;"">{0} <span style=""font-size: 10px; font-weight: normal; color: #991b1b;"">({1} canc. / {2} decl.)</span></div></td>", canceladosDeclinados, totalCancelados, totalDeclinados))
         sb.AppendLine("      </tr>")
         sb.AppendLine("    </table>")
 
         ' Distribución Semáforo
         sb.AppendLine("    <div style=""margin-bottom: 16px; padding: 10px 16px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 12px;"">")
-        sb.AppendLine(String.Format("      <strong style=""color: #334155;"">Estado de Salud del Semáforo:</strong> &nbsp; " & _
+        sb.AppendLine(String.Format("      <strong style=""color: #334155;"">Semáforo de proyectos activos:</strong> &nbsp; " & _
                                     "<span class=""badge-v"" style=""display: inline-block; background-color: #dcfce7; color: #15803d !important; border: 1px solid #86efac; padding: 2px 7px; border-radius: 10px; font-weight: 700; font-size: 11px;"">&#9679; VERDES: {0} ({1}%)</span> &nbsp; " & _
                                     "<span class=""badge-a"" style=""display: inline-block; background-color: #fef9c3; color: #a16207 !important; border: 1px solid #fde047; padding: 2px 7px; border-radius: 10px; font-weight: 700; font-size: 11px;"">&#9679; AMARILLOS: {2} ({3}%)</span> &nbsp; " & _
                                     "<span class=""badge-r"" style=""display: inline-block; background-color: #fee2e2; color: #b91c1c !important; border: 1px solid #fca5a5; padding: 2px 7px; border-radius: 10px; font-weight: 700; font-size: 11px;"">&#9679; ROJOS: {4} ({5}%)</span>",
                                     verdesCount, pctV, amarillosCount, pctA, rojosCount, pctR))
         sb.AppendLine("    </div>")
+        sb.Append(ResumenPausasHtml(pausados))
 
         ' Resumen por Clasificación y por Vendedor en 2 columnas
         sb.AppendLine("    <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" style=""width: 100%; border-collapse: collapse; margin-bottom: 15px; background-color: #ffffff;"">")
@@ -5096,7 +5237,7 @@ intenta_otravz:
         sb.AppendLine("        <td bgcolor=""#ffffff"" style=""width: 49%; padding-right: 1%; vertical-align: top; background-color: #ffffff;"">")
         sb.AppendLine("          <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" class=""data-table"" style=""width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 0; background-color: #ffffff;"">")
         sb.AppendLine("            <thead>")
-        sb.AppendLine("              <tr bgcolor=""#f1f5f9""><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: left;"">Clasificación</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Proy.</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Declinados</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: right;"">Monto USD</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: right;"">Monto MXN</th></tr>")
+        sb.AppendLine("              <tr bgcolor=""#f1f5f9""><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: left;"">Clasificación</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Proy.</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Declinados</th><th bgcolor=""#f1f5f9"" style=""padding:7px 4px;text-align:center;color:#1d4ed8;"">Pausados</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: right;"">Monto USD</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: right;"">Monto MXN</th></tr>")
         sb.AppendLine("            </thead>")
         sb.AppendLine("            <tbody>")
         Dim clasifs = proyectos.GroupBy(Function(p) p.ClasificacionNombre).OrderByDescending(Function(g) g.Count)
@@ -5107,8 +5248,8 @@ intenta_otravz:
             Dim declinadosGrp As Integer = g.Where(Function(p) p.EsDeclinado).Count()
             Dim declinadosStr As String = If(declinadosGrp > 0, String.Format("<span style=""color: #dc2626; font-weight: 700;"">{0}</span>", declinadosGrp), "<span style=""color: #94a3b8;"">0</span>")
             Dim rowBg As String = If(idxClasif Mod 2 = 0, "#ffffff", "#f8fafc")
-            sb.AppendLine(String.Format("              <tr bgcolor=""{0}"" style=""background-color: {0};""><td bgcolor=""{0}"" style=""padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};""><strong>{1}</strong></td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">{2}</td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; background-color: {0};"">{3}</td><td bgcolor=""{0}"" style=""text-align: right; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">${4:N2}</td><td bgcolor=""{0}"" style=""text-align: right; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">${5:N2}</td></tr>",
-                                        rowBg, System.Net.WebUtility.HtmlEncode(g.Key), g.Count, declinadosStr, mtoUSD, mtoMXN))
+            sb.AppendLine(String.Format("              <tr bgcolor=""{0}"" style=""background-color: {0};""><td bgcolor=""{0}"" style=""padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};""><strong>{1}</strong></td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">{2}</td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; background-color: {0};"">{3}</td><td style=""text-align:center;color:#1d4ed8;"">{6}</td><td bgcolor=""{0}"" style=""text-align: right; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">${4:N2}</td><td bgcolor=""{0}"" style=""text-align: right; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">${5:N2}</td></tr>",
+                                        rowBg, System.Net.WebUtility.HtmlEncode(g.Key), g.Count, declinadosStr, mtoUSD, mtoMXN, g.Where(Function(p) p.EsPausado).Count()))
             idxClasif += 1
         Next
         sb.AppendLine("            </tbody>")
@@ -5119,7 +5260,7 @@ intenta_otravz:
         sb.AppendLine("        <td bgcolor=""#ffffff"" style=""width: 49%; padding-left: 1%; vertical-align: top; background-color: #ffffff;"">")
         sb.AppendLine("          <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" class=""data-table"" style=""width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 0; background-color: #ffffff;"">")
         sb.AppendLine("            <thead>")
-        sb.AppendLine("              <tr bgcolor=""#f1f5f9""><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: left;"">Vendedor</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Proy.</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Declinados</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Cotizados</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Colocados</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: right;"">Monto USD</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: right;"">Monto MXN</th></tr>")
+        sb.AppendLine("              <tr bgcolor=""#f1f5f9""><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: left;"">Vendedor</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Proy.</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Declinados</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Cotizados</th><th bgcolor=""#f1f5f9"" style=""padding:7px 4px;text-align:center;color:#1d4ed8;"">Pausados</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: center;"">Colocados</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: right;"">Monto USD</th><th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 8px; border-bottom: 2px solid #cbd5e1; font-size: 11px; text-align: right;"">Monto MXN</th></tr>")
         sb.AppendLine("            </thead>")
         sb.AppendLine("            <tbody>")
         Dim vends = proyectos.GroupBy(Function(p) p.VendedorNombre).OrderByDescending(Function(g) g.Count)
@@ -5129,13 +5270,13 @@ intenta_otravz:
             Dim mtoMXN As Double = g.Where(Function(p) Not p.MonedaSiglas.Equals("USD", StringComparison.OrdinalIgnoreCase)).Sum(Function(p) p.TotalMonto)
             Dim declinadosVend As Integer = g.Where(Function(p) p.EsDeclinado).Count()
             Dim declinadosVendStr As String = If(declinadosVend > 0, String.Format("<span style=""color: #dc2626; font-weight: 700;"">{0}</span>", declinadosVend), "<span style=""color: #94a3b8;"">0</span>")
-            Dim cotizadosVend As Integer = g.Where(Function(p) p.EsCotizado).Count()
+            Dim cotizadosVend As Integer = g.Where(Function(p) p.EnSeguimientoActivo AndAlso p.EsCotizado).Count()
             Dim cotizadosVendStr As String = If(cotizadosVend > 0, String.Format("<span style=""color: #2563eb; font-weight: 700;"">{0}</span>", cotizadosVend), "<span style=""color: #94a3b8;"">0</span>")
-            Dim colocadosVend As Integer = g.Where(Function(p) p.EsColocado).Count()
+            Dim colocadosVend As Integer = g.Where(Function(p) p.EnSeguimientoActivo AndAlso p.EsColocado).Count()
             Dim colocadosVendStr As String = If(colocadosVend > 0, String.Format("<span style=""color: #16a34a; font-weight: 700;"">{0}</span>", colocadosVend), "<span style=""color: #94a3b8;"">0</span>")
             Dim rowBg As String = If(idxVend Mod 2 = 0, "#ffffff", "#f8fafc")
-            sb.AppendLine(String.Format("              <tr bgcolor=""{0}"" style=""background-color: {0};""><td bgcolor=""{0}"" style=""padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};""><strong>{1}</strong></td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">{2}</td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; background-color: {0};"">{3}</td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">{4}</td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">{5}</td><td bgcolor=""{0}"" style=""text-align: right; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">${6:N2}</td><td bgcolor=""{0}"" style=""text-align: right; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">${7:N2}</td></tr>",
-                                        rowBg, System.Net.WebUtility.HtmlEncode(g.Key), g.Count, declinadosVendStr, cotizadosVendStr, colocadosVendStr, mtoUSD, mtoMXN))
+            sb.AppendLine(String.Format("              <tr bgcolor=""{0}"" style=""background-color: {0};""><td bgcolor=""{0}"" style=""padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};""><strong>{1}</strong></td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">{2}</td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; background-color: {0};"">{3}</td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">{4}</td><td style=""text-align:center;color:#1d4ed8;"">{8}</td><td bgcolor=""{0}"" style=""text-align: center; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">{5}</td><td bgcolor=""{0}"" style=""text-align: right; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">${6:N2}</td><td bgcolor=""{0}"" style=""text-align: right; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; color: #1e293b; background-color: {0};"">${7:N2}</td></tr>",
+                                        rowBg, System.Net.WebUtility.HtmlEncode(g.Key), g.Count, declinadosVendStr, cotizadosVendStr, colocadosVendStr, mtoUSD, mtoMXN, g.Where(Function(p) p.EsPausado).Count()))
             idxVend += 1
         Next
         sb.AppendLine("            </tbody>")
@@ -5235,17 +5376,17 @@ intenta_otravz:
         Dim sb As New System.Text.StringBuilder()
 
         Dim totalP As Integer = proyectos.Count
-        Dim totalActivos As Integer = proyectos.Where(Function(p) Not p.EsCanceladoODeclinado).Count()
+        Dim totalActivos As Integer = proyectos.Where(Function(p) p.EnSeguimientoActivo).Count()
         Dim totalCerrados As Integer = proyectos.Where(Function(p) p.EsCanceladoODeclinado).Count()
         Dim totalDeclinados As Integer = proyectos.Where(Function(p) p.EsDeclinado).Count()
         Dim totalCancelados As Integer = proyectos.Where(Function(p) p.EsCancelado).Count()
 
-        Dim rojos = proyectos.Where(Function(p) p.Semaforo = "ROJO" AndAlso Not p.EsCanceladoODeclinado).OrderByDescending(Function(p) p.TotalMonto).ToList()
-        Dim amarillos = proyectos.Where(Function(p) p.Semaforo = "AMARILLO" AndAlso Not p.EsCanceladoODeclinado).ToList()
-        Dim verdes = proyectos.Where(Function(p) p.Semaforo = "VERDE" AndAlso Not p.EsCanceladoODeclinado).ToList()
+        Dim rojos = proyectos.Where(Function(p) p.Semaforo = "ROJO" AndAlso p.EnSeguimientoActivo).OrderByDescending(Function(p) p.TotalMonto).ToList()
+        Dim amarillos = proyectos.Where(Function(p) p.Semaforo = "AMARILLO" AndAlso p.EnSeguimientoActivo).ToList()
+        Dim verdes = proyectos.Where(Function(p) p.Semaforo = "VERDE" AndAlso p.EnSeguimientoActivo).ToList()
 
         ' Vendedor con mayor concentración de proyectos en ROJO o AMARILLO (activos)
-        Dim vendedoresCriticos = proyectos.Where(Function(p) (p.Semaforo = "ROJO" OrElse p.Semaforo = "AMARILLO") AndAlso Not p.EsCanceladoODeclinado) _
+        Dim vendedoresCriticos = proyectos.Where(Function(p) (p.Semaforo = "ROJO" OrElse p.Semaforo = "AMARILLO") AndAlso p.EnSeguimientoActivo) _
                                           .GroupBy(Function(p) p.VendedorNombre) _
                                           .OrderByDescending(Function(g) g.Count) _
                                           .ToList()
@@ -5258,7 +5399,7 @@ intenta_otravz:
         ' Transiciones de semáforo (de VERDE ayer a AMARILLO/ROJO hoy)
         Dim degradados As New List(Of String)()
         If dtSnapAyer IsNot Nothing AndAlso dtSnapAyer.Rows.Count > 0 Then
-            For Each p In proyectos.Where(Function(item) Not item.EsCanceladoODeclinado)
+            For Each p In proyectos.Where(Function(item) item.EnSeguimientoActivo)
                 If p.Semaforo = "AMARILLO" OrElse p.Semaforo = "ROJO" Then
                     Dim rowsAyer = dtSnapAyer.Select(String.Format("proyecto_id = '{0}'", p.ProyectoId.Replace("'", "''")))
                     If rowsAyer.Length > 0 Then
@@ -5279,8 +5420,8 @@ intenta_otravz:
         ' Diagnóstico 1: Balance general de cartera activa
         Dim pctRojos As Double = If(totalActivos > 0, Math.Round((CDbl(rojos.Count) / CDbl(totalActivos)) * 100.0, 1), 0)
         Dim pctVerdes As Double = If(totalActivos > 0, Math.Round((CDbl(verdes.Count) / CDbl(totalActivos)) * 100.0, 1), 0)
-        sb.AppendLine(String.Format("        <li><strong>Estado de la Cartera Activa:</strong> De un universo total de <strong>{0} proyectos</strong> registrados desde el 24/08/2026, <strong>{1} se encuentran en seguimiento comercial activo</strong> ({2} proyectos fuera de flujo: {3} cancelados y {4} declinado). El <strong>{5}% ({6} proyectos)</strong> opera en condiciones óptimas (VERDE), mientras que el <strong>{7}% ({8} proyectos)</strong> se encuentra en semáforo ROJO requiriendo acción resolutiva.</li>",
-                                    totalP, totalActivos, totalCerrados, totalCancelados, totalDeclinados, pctVerdes, verdes.Count, pctRojos, rojos.Count))
+        sb.AppendLine(String.Format("        <li><strong>Estado de la Cartera Activa:</strong> De un universo total de <strong>{0} proyectos</strong> registrados desde el 24/08/2026, <strong>{1} se encuentran en seguimiento comercial activo</strong> y <strong>{9} en pausa</strong> ({2} fuera de flujo: {3} cancelados y {4} declinados). El <strong>{5}% ({6} proyectos)</strong> opera en condiciones óptimas (VERDE), mientras que el <strong>{7}% ({8} proyectos)</strong> se encuentra en semáforo ROJO requiriendo acción resolutiva.</li>",
+                                    totalP, totalActivos, totalCerrados, totalCancelados, totalDeclinados, pctVerdes, verdes.Count, pctRojos, rojos.Count, proyectos.Where(Function(p) p.EsPausado).Count()))
 
         ' Diagnóstico 2: Proyectos críticos activos en ROJO y motivos
         If rojos.Count > 0 Then
@@ -5739,6 +5880,7 @@ intenta_otravz:
     ''' Agrupa los datos del vendedor y sus cotizaciones clasificadas por sección.
     ''' </summary>
     Public Class ResumenVendedorSeguimiento
+        Public Property Pausados As New List(Of ItemProyectoInforme)()
         Public Property VendedorClave As String
         Public Property VendedorNombre As String
         Public Property Email As String
@@ -5810,7 +5952,7 @@ intenta_otravz:
                 "  AND v.ccveusuario_vendedor <> '' " & _
                 "  AND v.activo = 'ACTIVO' " & _
                 "  AND v.fecha >= '2026-08-24' " & _
-                "  AND v.estatus_proyecto_id IN (4, 5) " & _
+                "  AND (v.estatus_proyecto_id IN (4, 5) OR (v.enviada = 3 AND v.estatus_proyecto_id <> 2 AND v.estatus_proyecto_id <= 7)) " & _
                 "ORDER BY vendedor_nombre;"
 
             Dim dtVendedores As DataTable = tb_Recordset_MySQL_local(sqlVendedores)
@@ -5821,6 +5963,7 @@ intenta_otravz:
 
             Dim totalVendedoresNotificados As Integer = 0
 
+            Dim pausados = ConsultarProyectosSeguimiento(soloPausados:=True)
             For Each rVend As DataRow In dtVendedores.Rows
                 Dim cveVendedor As String = rVend("ccveusuario_vendedor").ToString().Trim()
                 Dim nomVendedor As String = rVend("vendedor_nombre").ToString().Trim()
@@ -5840,9 +5983,10 @@ intenta_otravz:
 
                 ' Cargar datos y cotizaciones del vendedor
                 Dim resumen As ResumenVendedorSeguimiento = ObtenerResumenCotizacionesVendedor(cveVendedor, nomVendedor, emailVendedor)
+                resumen.Pausados = pausados.Where(Function(p) String.Equals(p.VendedorClave, cveVendedor, StringComparison.OrdinalIgnoreCase)).ToList()
 
                 ' Si no tiene cotizaciones pendientes en ninguna sección, omitir envío
-                If resumen.TotalPendientes = 0 Then
+                If resumen.TotalPendientes = 0 AndAlso resumen.Pausados.Count = 0 Then
                     Continue For
                 End If
 
@@ -5936,6 +6080,7 @@ intenta_otravz:
             "WHERE v.ccveusuario_vendedor = '{0}' " & _
             "  AND v.estatus_proyecto_id = 5 " & _
             "  AND v.activo = 'ACTIVO' " & _
+            "  AND COALESCE(v.enviada, 0) <> 3 " & _
             "  AND v.fecha >= '2026-08-24' " & _
             "ORDER BY cc.fecha_vigencia ASC, total_monto DESC;", cveVendedor.Replace("'", "''"))
 
@@ -6024,6 +6169,7 @@ intenta_otravz:
             "WHERE v.ccveusuario_vendedor = '{0}' " & _
             "  AND v.estatus_proyecto_id = 4 " & _
             "  AND v.activo = 'ACTIVO' " & _
+            "  AND COALESCE(v.enviada, 0) <> 3 " & _
             "  AND v.fecha >= '2026-08-24' " & _
             "ORDER BY fecha_base_interna ASC, total_monto DESC;", cveVendedor.Replace("'", "''"))
 
@@ -6192,6 +6338,7 @@ intenta_otravz:
         sb.AppendLine("            </table>")
         sb.AppendLine("")
         sb.AppendLine("            <div class=""container"" style=""padding: 20px 24px; background-color: #ffffff;"">")
+        sb.Append(ResumenPausasHtml(resumen.Pausados))
         sb.AppendLine("")
         sb.AppendLine("              <!-- ========================================================================= -->")
         sb.AppendLine("              <!-- 1. COTIZACIONES DE CLIENTES PENDIENTES DE ORDEN DE COMPRA                   -->")
@@ -6224,6 +6371,7 @@ intenta_otravz:
             Next
         End If
 
+        sb.Append(DetallePausasHtml(resumen.Pausados))
         sb.AppendLine("            </div>")
         sb.AppendLine("")
         sb.AppendLine("            <!-- Footer institucional -->")
@@ -6314,6 +6462,7 @@ intenta_otravz:
     ''' Resumen agrupado para el reporte de compras (FLOWSERVE o DIVERSOS).
     ''' </summary>
     Public Class ResumenComprasSeguimiento
+        Public Property Pausados As New List(Of ItemProyectoInforme)()
         Public Property GrupoNombre As String
         Public Property Destinatarios As String
         Public Property OportunidadesSinSolicitud As New List(Of ItemOportunidadSeguimientoCompras)()
@@ -6451,9 +6600,11 @@ intenta_otravz:
             ' 3. Consultar y construir resumen de oportunidades en proceso de cotización
             Dim resumen As ResumenComprasSeguimiento = ObtenerResumenOportunidadesCompras(tipoGrupo, clasificacionesIds)
             resumen.PedidosCliente = ObtenerPedidosClienteSeguimientoCompras(clasificacionesIds)
+            resumen.Pausados = ConsultarProyectosSeguimiento(soloPausados:=True, incluirCompras:=True).
+                Where(Function(p) clasificacionesIds.Contains(p.ClasificacionId)).ToList()
             resumen.Destinatarios = destinatarios
 
-            If resumen.TotalOportunidades = 0 AndAlso resumen.PedidosCliente.Count = 0 Then
+            If resumen.TotalOportunidades = 0 AndAlso resumen.PedidosCliente.Count = 0 AndAlso resumen.Pausados.Count = 0 Then
                 LogEventos.Escribir(String.Format("[Seguimiento Compras - {0}] No hay oportunidades ni pedidos de cliente para reportar a partir del 24/08/2026.", tipoGrupo))
                 Return
             End If
@@ -6636,7 +6787,7 @@ intenta_otravz:
     End Function
 
     ''' <summary>
-    ''' Obtiene todos los pedidos de cliente del grupo y sus OCP no canceladas en una sola consulta.
+    ''' Obtiene los pedidos del grupo sin OCP finalizadas.
     ''' </summary>
     Private Function ObtenerPedidosClienteSeguimientoCompras(ByVal clasificacionesIds As Integer()) As List(Of ItemPedidoClienteSeguimientoCompras)
         Dim pedidos As New List(Of ItemPedidoClienteSeguimientoCompras)()
@@ -6665,6 +6816,7 @@ intenta_otravz:
                 "LEFT JOIN tb_pedidos_proveedor pp ON pp.pedido_cliente_id = pc.id AND pp.enviado IN (0, 1) " & _
                 "WHERE v.activo = 'ACTIVO' " & _
                 "  AND v.estatus_proyecto_id <> 2 " & _
+            "  AND COALESCE(v.enviada, 0) <> 3 " & _
                 "  AND v.fecha >= '2026-08-24' " & _
                 "  AND v.clasificacion_proyecto_id IN (" & String.Join(",", parametrosClasificacion) & ") " & _
                 "ORDER BY pc.fecha_pedido ASC, pc.id ASC, pp.id ASC;"
@@ -6704,7 +6856,7 @@ intenta_otravz:
             Next
         End Using
 
-        Return pedidos
+        Return pedidos.Where(Function(p) p.FoliosOcpFinalizadas.Count = 0).ToList()
     End Function
 
     ''' <summary>
@@ -6845,6 +6997,7 @@ intenta_otravz:
         sb.AppendLine("            </table>")
         sb.AppendLine("")
         sb.AppendLine("            <div class=""container"" style=""padding: 20px 24px; background-color: #ffffff;"">")
+        sb.Append(ResumenPausasHtml(resumen.Pausados, porClasificacion:=True))
         sb.AppendLine("")
         sb.AppendLine("              <!-- ========================================================================= -->")
         sb.AppendLine("              <!-- 1. OPORTUNIDADES SIN SOLICITUD DE COTIZACIÓN A PROVEEDOR                     -->")
@@ -6881,18 +7034,19 @@ intenta_otravz:
         sb.AppendLine("              <!-- ========================================================================= -->")
         sb.AppendLine("              <!-- 3. ÓRDENES DE COMPRA PENDIENTES DE ORDEN DE COMPRA A PROVEEDOR             -->")
         sb.AppendLine("              <!-- ========================================================================= -->")
-        sb.AppendLine(String.Format("              <div class=""sec-heading"" style=""font-size: 15px; font-weight: 700; color: #1e3a8a; margin: 24px 0 6px 0; padding-bottom: 6px; border-bottom: 2px solid #e2e8f0;"">&#128196; 3. Órdenes de compra pendientes de Orden de Compra a Proveedor ({0})</div>", resumen.PedidosCliente.Count))
-        sb.AppendLine("              <p class=""sec-subtext"" style=""font-size: 12px; color: #64748b; margin: 0 0 14px 0;"">Estado de las órdenes de compra a proveedor asociadas a cada pedido de cliente. Las OCP canceladas se omiten.</p>")
+        sb.AppendLine(String.Format("              <div class=""sec-heading"" style=""font-size: 15px; font-weight: 700; color: #1e3a8a; margin: 24px 0 6px 0; padding-bottom: 6px; border-bottom: 2px solid #e2e8f0;"">&#128196; 3. Órdenes de compra a proveedor pendientes o en proceso de elaboración ({0})</div>", resumen.PedidosCliente.Count))
+        sb.AppendLine("              <p class=""sec-subtext"" style=""font-size: 12px; color: #64748b; margin: 0 0 14px 0;"">Se muestra un registro por pedido de cliente sin órdenes de compra a proveedor finalizadas.</p>")
         sb.AppendLine("")
 
         If resumen.PedidosCliente.Count = 0 Then
-            sb.AppendLine("              <div style=""font-size: 12px; color: #166534; background-color: #dcfce7; border: 1px solid #86efac; padding: 12px; border-radius: 6px; margin-bottom: 18px;"">&#10004; No hay pedidos de cliente para este grupo.</div>")
+            sb.AppendLine("              <div style=""font-size: 12px; color: #166534; background-color: #dcfce7; border: 1px solid #86efac; padding: 12px; border-radius: 6px; margin-bottom: 18px;"">&#10004; No hay órdenes de compra a proveedor pendientes ni en proceso de elaboración.</div>")
         Else
             For Each pedido In resumen.PedidosCliente
                 sb.Append(GenerarTarjetaPedidoClienteComprasHtml(pedido))
             Next
         End If
 
+        sb.Append(DetallePausasHtml(resumen.Pausados, compras:=True))
         sb.AppendLine("            </div>")
         sb.AppendLine("")
         sb.AppendLine("            <!-- Footer institucional -->")
