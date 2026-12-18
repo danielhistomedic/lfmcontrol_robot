@@ -870,6 +870,13 @@ Public Class frmInterface
                             columnasExcluir = New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
                         End If
 
+                        If String.Equals(table_name, "tb_pases_salida", StringComparison.OrdinalIgnoreCase) AndAlso
+                           tb_temp_insert.Columns.Contains("enviado") Then
+                            Dim enviadoLocal As Integer
+                            If Integer.TryParse(tb_temp_insert.Rows(0)("enviado").ToString(), enviadoLocal) AndAlso enviadoLocal > 1 Then
+                                columnasExcluir.Remove("enviado")
+                            End If
+                        End If
 
                         If GuardarReplica(cx_MySQL_CentralAsync, table_name, campo_llave, tb_temp_insert.Rows(0),
                                           False, columnasExcluir) Then
