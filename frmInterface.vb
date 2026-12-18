@@ -3587,7 +3587,8 @@ intenta_otravz:
             'AgregarLog(100, String.Format("[{0}] Se encontraron {1} partidas pendientes de cotizar. Generando correo HTML...", tipoNotificacion, dtPartidas.Rows.Count))
 
             ' 4. Generar HTML y Asunto
-            Dim htmlCuerpo As String = GenerarHtmlCotizacionesPendientes(tipoNotificacion, dtPartidas, frecuenciaDias)
+            Dim historial As New SeguimientosCotizacion(cx_MySQL_local, dtPartidas)
+            Dim htmlCuerpo As String = GenerarHtmlCotizacionesPendientes(tipoNotificacion, dtPartidas, frecuenciaDias, historial)
             Dim asunto As String = String.Format("[LFMControl] Cotizaciones Pendientes de Cotizar - {0} ({1} partidas)", tipoNotificacion, dtPartidas.Rows.Count)
 
             ' Guardar respaldo local del HTML generado para consulta y auditoría
@@ -3599,7 +3600,7 @@ intenta_otravz:
 
             ' 5. Enviar correo a los destinatarios configurados con copia (CC) a directivos
             Dim grupo = If(String.Equals(tipoNotificacion, "Diversos", StringComparison.OrdinalIgnoreCase), "Diversos", "Flowserve")
-            Dim excel = CrearExcelPendientes(dtPartidas, grupo)
+            Dim excel = CrearExcelPendientes(dtPartidas, grupo, historial)
             Dim archivo = "Cotizaciones_Pendientes_" & grupo & "_" & Date.Today.ToString("yyyyMMdd") & ".xlsx"
             Dim enviadoExitoso As Boolean = EnviarCorreoNotificacionHTML(destinatarios, asunto, htmlCuerpo, correosDirectivos, excel, archivo)
 
@@ -3843,7 +3844,7 @@ intenta_otravz:
     ''' Construye el cuerpo del correo en HTML jerárquico:
     ''' Resumen Ejecutivo -> Clasificación de Proyecto -> Solicitud de Cotización -> Partidas Pendientes
     ''' </summary>
-    Private Function GenerarHtmlCotizacionesPendientes(ByVal tipoNotificacion As String, ByVal dt As DataTable, ByVal frecuenciaDias As Integer) As String
+    Private Function GenerarHtmlCotizacionesPendientes(ByVal tipoNotificacion As String, ByVal dt As DataTable, ByVal frecuenciaDias As Integer, historial As SeguimientosCotizacion) As String
         Dim sb As New System.Text.StringBuilder()
 
         ' Agrupar datos por clasificación
@@ -3935,6 +3936,7 @@ intenta_otravz:
         sb.AppendLine("")
         sb.AppendLine("              <!-- Generar e insertar el Análisis Ejecutivo antes del detalle -->")
         sb.Append(GenerarResumenEjecutivoHtml(tipoNotificacion, dt, totalSolicitudes.Count))
+        sb.Append(historial.ResumenHtml(dt))
         sb.AppendLine("")
         sb.AppendLine("              <div style=""margin-top: 10px; margin-bottom: 16px; font-size: 15px; font-weight: 700; color: #1e3a8a; border-bottom: 2px solid #e2e8f0; padding-bottom: 6px;"">&#128203; DETALLE DE SOLICITUDES Y PARTIDAS PENDIENTES</div>")
 
@@ -4082,6 +4084,7 @@ intenta_otravz:
                         End If
                         sb.AppendLine("</td>")
                         sb.AppendLine("                        </tr>")
+                        sb.Append(historial.DetalleHtml(r))
                         idxPartida += 1
                     Next
 

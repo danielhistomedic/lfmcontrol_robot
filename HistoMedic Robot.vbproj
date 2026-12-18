@@ -141,6 +141,7 @@
   <ItemGroup>
     <Compile Include="FTPHosting.vb" />
     <Compile Include="ExcelCotizacionesPendientes.vb" />
+    <Compile Include="SeguimientosCotizacion.vb" />
     <Compile Include="frmInterface.vb">
       <SubType>Form</SubType>
     </Compile>
