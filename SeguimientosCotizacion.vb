@@ -50,9 +50,9 @@ Friend Class SeguimientosCotizacion
             totales(Estado(DePartida(fila).FirstOrDefault())) += 1
         Next
         Dim html As New StringBuilder()
-        html.AppendFormat("<div style='padding:12px;color:#17365d'><b>Seguimiento de partidas</b> &nbsp; {0} pendientes &bull; {1} con seguimiento<table width='100%' cellpadding='6'><tr>", partidas.Rows.Count, partidas.Rows.Count - totales(0))
+        html.AppendFormat("<div style='padding:0 0 20px;color:#103858;font-size:17px;line-height:1.7'><b>Seguimiento de partidas</b> &nbsp; {0} pendientes &bull; {1} con seguimiento<table width='100%' cellpadding='6' cellspacing='2' style='table-layout:fixed;margin-top:8px'><tr>", partidas.Rows.Count, partidas.Rows.Count - totales(0))
         For i As Integer = 0 To 4
-            html.AppendFormat("<td align='center' bgcolor='#{0}' style='font-size:12px;color:#17365d'>{1}<br/><b>{2}</b></td>", Fondos(i), Estados(i), totales(i))
+            html.AppendFormat("<td align='center' bgcolor='#{0}' style='font-size:13px;line-height:1.35;overflow-wrap:anywhere;color:#123453'>{1}<br/><b style='font-size:23px'>{2}</b></td>", Fondos(i), Estados(i), totales(i))
         Next
         Return html.Append("</tr></table></div>").ToString()
     End Function
@@ -63,13 +63,15 @@ Friend Class SeguimientosCotizacion
         If ultimo Is Nothing Then Return ""
         Dim indice = Estado(ultimo)
         Dim html As New StringBuilder()
-        html.AppendFormat("<tr><td colspan='5' style='padding:8px 14px;color:#17365d;background:#f1f5f9'><b>Historial de seguimiento ({0})</b> &nbsp; <span style='background:#{1};padding:3px 6px'>{2}</span>", filas.Count(), Fondos(indice), Estados(indice))
-        html.Append("<table width='100%' cellpadding='5' style='font-size:12px;text-align:left;color:#334155'><tr><th>Fecha</th><th>Usuario</th><th>Observación</th><th>Próximo seguimiento</th></tr>")
+        html.AppendFormat("<div style='background-color:#e9f9f8;padding:10px 14px;margin:0;color:#064c50;font-size:15px'><b>Historial de seguimiento ({0})</b> &nbsp; <span style='background-color:#{1};color:#122f48;font-weight:bold;padding:4px 9px;border-radius:12px'>{2}</span>", filas.Count(), Fondos(indice), Estados(indice))
+        html.Append("<table class='historial' width='100%' cellpadding='0' cellspacing='0' style='margin-top:9px;line-height:1.45;text-align:left;color:#143454'>")
         For Each fila In filas
             Dim proxima = If(fila.IsNull("fecha_proximo_seguimiento"), "—", Convert.ToDateTime(fila("fecha_proximo_seguimiento")).ToString("dd/MM/yyyy"))
             Dim nota = WebUtility.HtmlEncode(fila("observacion").ToString()).Replace(vbCrLf, vbLf).Replace(vbLf, "<br/>")
-            html.AppendFormat("<tr bgcolor='#ffffff'><td>{0:dd/MM/yyyy HH:mm}</td><td>{1}</td><td style='word-break:break-word'>{2}</td><td>{3}</td></tr>", fila("fchregistro"), WebUtility.HtmlEncode(fila("usuario").ToString()), nota, proxima)
+            html.AppendFormat("<tr><td bgcolor='#ffffff' style='padding:10px 12px;border-bottom:2px solid #bde7e4'><div style='font-size:13px;color:#20546a'><b>Fecha</b> &nbsp;{0:dd/MM/yyyy HH:mm} &nbsp; &bull; &nbsp; <b>Usuario</b> &nbsp;{1}</div>", fila("fchregistro"), WebUtility.HtmlEncode(fila("usuario").ToString()))
+            html.AppendFormat("<div class='nota' style='font-size:16px;margin-top:5px;overflow-wrap:anywhere'><span style='font-size:13px;color:#006860'>Observación</span><br/><b>{0}</b></div></td>", nota)
+            html.AppendFormat("<td width='25%' align='center' bgcolor='#ffffff' style='padding:10px;border-bottom:2px solid #bde7e4;color:#064c50;font-size:13px'>Próximo seguimiento<br/><b style='font-size:16px'>{0}</b></td></tr>", proxima)
         Next
-        Return html.Append("</table></td></tr>").ToString()
+        Return html.Append("</table></div>").ToString()
     End Function
 End Class

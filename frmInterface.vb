@@ -3541,6 +3541,7 @@ intenta_otravz:
                 "  COALESCE(c.folio_cotizacion, '') AS folio_cotizacion, " & _
                 "  c.fecha AS fecha_solicitud, " & _
                 "  COALESCE(c.oportunidad_sistema_flowserve, '') AS oportunidad_flowserve, " & _
+                "  tc.cdsctipocliente AS tipo_cliente, cli.clasificacion_cliente, cli.entidad_cliente, " & _
                 "  v.id AS venta_id, " & _
                 "  COALESCE(v.proyecto_id, '') AS proyecto_id, " & _
                 "  COALESCE(v.titulo, '') AS proyecto_titulo, " & _
@@ -3562,6 +3563,7 @@ intenta_otravz:
                 "INNER JOIN tb_compras_cotizaciones_detalle cd ON c.id = cd.cotizacion_id " & _
                 "INNER JOIN tb_ventas v ON c.venta_id = v.id " & _
                 "LEFT JOIN cat_clientes cli ON v.cliente_id = cli.id " & _
+                "LEFT JOIN cat_tipos_clientes tc ON tc.icvetipocliente = cli.tipo_cliente_id " & _
                 "LEFT JOIN tb_ventas_detalle vd ON cd.venta_detalle_id_partida = vd.id " & _
                 "LEFT JOIN cat_clasificacion_proyectos cp ON v.clasificacion_proyecto_id = cp.id " & _
                 "LEFT JOIN tb_proveedores p ON c.proveedor_id = p.icveProveedor " & _
@@ -3732,16 +3734,16 @@ intenta_otravz:
         ' 2. Construcción del HTML
         ' -------------------------------------------------------------
         sb.AppendLine("    <!-- SECCIÓN: ANÁLISIS EJECUTIVO -->")
-        sb.AppendLine("    <div style=""background-color: #ffffff; border: 1px solid #cbd5e1; border-left: 6px solid #0284c7; border-radius: 8px; margin-bottom: 24px; overflow: hidden;"">")
+        sb.AppendLine("    <div style=""background-color: #ffffff; border: 1px solid #cbd5e1; border-left: 4px solid #1464bd; border-radius: 8px; margin-bottom: 24px; overflow: hidden;"">")
 
         ' Encabezado de la tarjeta ejecutiva
-        sb.AppendLine("      <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#f8fafc"" style=""width: 100%; border-collapse: collapse; background-color: #f8fafc; border-bottom: 1px solid #e2e8f0;"">")
+        sb.AppendLine("      <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#edf6ff"" style=""width: 100%; border-collapse: collapse; background-color: #edf6ff; border-bottom: 1px solid #e2e8f0;"">")
         sb.AppendLine("        <tr>")
-        sb.AppendLine("          <td bgcolor=""#f8fafc"" style=""padding: 14px 18px; text-align: left; background-color: #f8fafc;"">")
+        sb.AppendLine("          <td bgcolor=""#edf6ff"" style=""padding: 14px 18px; text-align: left; background-color: #edf6ff;"">")
         sb.AppendLine("            <div style=""font-size: 14px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px;"">&#128202; ANÁLISIS EJECUTIVO</div>")
-        sb.AppendLine("            <div style=""font-size: 11px; color: #64748b; margin-top: 2px;"">Diagnóstico automático y recomendaciones estratégicas orientadas a la toma de decisiones</div>")
+        sb.AppendLine("            <div style=""font-size: 13px; color: #445a72; margin-top: 2px;"">Diagnóstico automático y recomendaciones estratégicas orientadas a la toma de decisiones</div>")
         sb.AppendLine("          </td>")
-        sb.AppendLine(String.Format("          <td bgcolor=""#f8fafc"" style=""padding: 14px 18px; text-align: right; font-size: 11px; color: #475569; background-color: #f8fafc;"">Periodo: <strong>{0}</strong></td>", DateTime.Now.ToString("dd/MM/yyyy")))
+        sb.AppendLine(String.Format("          <td bgcolor=""#edf6ff"" style=""padding: 14px 18px; text-align: right; font-size: 13px; color: #475569; background-color: #edf6ff;"">Periodo: <strong>{0}</strong></td>", DateTime.Now.ToString("dd/MM/yyyy")))
         sb.AppendLine("        </tr>")
         sb.AppendLine("      </table>")
 
@@ -3749,55 +3751,53 @@ intenta_otravz:
 
         ' Cuadrícula de Métricas Clave (4 cajas)
         Dim colorAntig As String = If(maxDiasAntig >= 10, "#b91c1c", If(maxDiasAntig >= 4, "#d97706", "#15803d"))
-        sb.AppendLine("        <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" style=""width: 100%; border-collapse: separate; border-spacing: 8px; margin-bottom: 16px; background-color: #ffffff;"">")
+        sb.AppendLine("        <table class=""kpi"" role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" style=""width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 8px; margin-bottom: 16px; background-color: #ffffff;"">")
         sb.AppendLine("          <tr>")
         ' Tarjeta 1
-        sb.AppendLine("            <td bgcolor=""#f8fafc"" style=""width: 25%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 8px; vertical-align: top; text-align: center;"">")
-        sb.AppendLine("              <div style=""font-size: 10px; color: #64748b; text-transform: uppercase; font-weight: 700;"">Solicitudes Pendientes</div>")
+        sb.AppendLine("            <td bgcolor=""#f1f8ff"" style=""width: 50%; background-color: #f1f8ff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px 16px; vertical-align: top; text-align: left;"">")
+        sb.AppendLine("              <div style=""font-size: 12px; color: #445a72; text-transform: uppercase; font-weight: 700;"">Solicitudes Pendientes</div>")
         sb.AppendLine(String.Format("              <div style=""font-size: 20px; font-weight: 800; color: #0f172a; margin-top: 4px;"">{0}</div>", totalSolicitudesCount))
-        sb.AppendLine(String.Format("              <div style=""font-size: 11px; color: #475569; margin-top: 2px;"">{0} partidas en total</div>", totalPartidas))
+        sb.AppendLine(String.Format("              <div style=""font-size: 13px; color: #475569; margin-top: 2px;"">{0} partidas en total</div>", totalPartidas))
         sb.AppendLine("            </td>")
-        ' Tarjeta 2
-        sb.AppendLine("            <td bgcolor=""#f8fafc"" style=""width: 25%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 8px; vertical-align: top; text-align: center;"">")
-        sb.AppendLine("              <div style=""font-size: 10px; color: #64748b; text-transform: uppercase; font-weight: 700;"">Clasificación Principal</div>")
-        sb.AppendLine(String.Format("              <div style=""font-size: 13px; font-weight: 800; color: #1e3a8a; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"">{0}</div>", System.Net.WebUtility.HtmlEncode(topClasifNombre)))
-        sb.AppendLine(String.Format("              <div style=""font-size: 11px; color: #475569; margin-top: 2px;"">{0} partidas ({1}%)</div>", topClasifCount, topClasifPct))
-        sb.AppendLine("            </td>")
-        ' Tarjeta 3
-        sb.AppendLine("            <td bgcolor=""#f8fafc"" style=""width: 25%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 8px; vertical-align: top; text-align: center;"">")
-        sb.AppendLine("              <div style=""font-size: 10px; color: #64748b; text-transform: uppercase; font-weight: 700;"">Proveedor Principal</div>")
-        sb.AppendLine(String.Format("              <div style=""font-size: 13px; font-weight: 800; color: #0f172a; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"">{0}</div>", System.Net.WebUtility.HtmlEncode(topProvNombre)))
-        sb.AppendLine(String.Format("              <div style=""font-size: 11px; color: #475569; margin-top: 2px;"">{0} partidas ({1}%)</div>", topProvCount, topProvPct))
-        sb.AppendLine("            </td>")
-        ' Tarjeta 4
-        sb.AppendLine("            <td bgcolor=""#f8fafc"" style=""width: 25%; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 8px; vertical-align: top; text-align: center;"">")
-        sb.AppendLine("              <div style=""font-size: 10px; color: #64748b; text-transform: uppercase; font-weight: 700;"">Antigüedad Máxima</div>")
+        sb.AppendLine("            <td bgcolor=""#fff7ed"" style=""width: 50%; background-color: #fff7ed; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px 16px; vertical-align: top; text-align: left;"">")
+        sb.AppendLine("              <div style=""font-size: 12px; color: #445a72; text-transform: uppercase; font-weight: 700;"">Antigüedad Máxima</div>")
         sb.AppendLine(String.Format("              <div style=""font-size: 20px; font-weight: 800; color: {0}; margin-top: 4px;"">{1} días</div>", colorAntig, maxDiasAntig))
-        sb.AppendLine(String.Format("              <div style=""font-size: 11px; color: #475569; margin-top: 2px;"">{0}</div>", If(Not String.IsNullOrWhiteSpace(fechaMasAntiguaStr), "Desde " & fechaMasAntiguaStr, "Sin fecha registrada")))
+        sb.AppendLine(String.Format("              <div style=""font-size: 13px; color: #475569; margin-top: 2px;"">{0}</div>", If(Not String.IsNullOrWhiteSpace(fechaMasAntiguaStr), "Desde " & fechaMasAntiguaStr, "Sin fecha registrada")))
+        sb.AppendLine("            </td>")
+        sb.AppendLine("          </tr><tr>")
+        sb.AppendLine("            <td bgcolor=""#f1f8ff"" style=""width: 50%; background-color: #f1f8ff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px 16px; vertical-align: top; text-align: left;"">")
+        sb.AppendLine("              <div style=""font-size: 12px; color: #445a72; text-transform: uppercase; font-weight: 700;"">Clasificación Principal</div>")
+        sb.AppendLine(String.Format("              <div style=""font-size: 15px; font-weight: 800; color: #1e3a8a; margin-top: 4px; overflow-wrap: anywhere;"">{0}</div>", System.Net.WebUtility.HtmlEncode(topClasifNombre)))
+        sb.AppendLine(String.Format("              <div style=""font-size: 13px; color: #475569; margin-top: 2px;"">{0} partidas ({1}%)</div>", topClasifCount, topClasifPct))
+        sb.AppendLine("            </td>")
+        sb.AppendLine("            <td bgcolor=""#f1f8ff"" style=""width: 50%; background-color: #f1f8ff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px 16px; vertical-align: top; text-align: left;"">")
+        sb.AppendLine("              <div style=""font-size: 12px; color: #445a72; text-transform: uppercase; font-weight: 700;"">Proveedor Principal</div>")
+        sb.AppendLine(String.Format("              <div style=""font-size: 15px; font-weight: 800; color: #0f172a; margin-top: 4px; overflow-wrap: anywhere;"">{0}</div>", System.Net.WebUtility.HtmlEncode(topProvNombre)))
+        sb.AppendLine(String.Format("              <div style=""font-size: 13px; color: #475569; margin-top: 2px;"">{0} partidas ({1}%)</div>", topProvCount, topProvPct))
         sb.AppendLine("            </td>")
         sb.AppendLine("          </tr>")
         sb.AppendLine("        </table>")
 
         ' Hallazgos Clave de Concentración y Distribución
         sb.AppendLine("        <div style=""margin-bottom: 16px;"">")
-        sb.AppendLine("          <div style=""font-size: 12px; font-weight: 700; color: #0f172a; margin-bottom: 6px;"">&#128269; CONCENTRACIONES Y TENDENCIAS CLAVE:</div>")
-        sb.AppendLine("          <ul style=""margin: 0; padding-left: 18px; font-size: 12px; color: #334155; line-height: 1.6;"">")
+        sb.AppendLine("          <div style=""font-size: 14px; font-weight: 700; color: #0f172a; margin-bottom: 6px;"">&#128269; CONCENTRACIONES Y TENDENCIAS CLAVE:</div>")
+        sb.AppendLine("          <ul style=""margin: 0; padding-left: 18px; font-size: 14px; color: #334155; line-height: 1.6;"">")
 
         ' Viñeta 1: Distribución por clasificación
         Dim resumenClasifStr As String = String.Join(", ", listClasif.Select(Function(c) String.Format("{0}: {1} ({2}%)", System.Net.WebUtility.HtmlEncode(c.Key), c.Value, Math.Round((CDbl(c.Value) / CDbl(totalPartidas)) * 100.0, 1))))
-        sb.AppendLine(String.Format("            <li><strong>Distribución por Línea:</strong> {0}.</li>", resumenClasifStr))
+        sb.AppendLine(String.Format("            <li style=""margin-bottom:8px;line-height:1.55;""><strong>Distribución por Línea:</strong> {0}.</li>", resumenClasifStr))
 
         ' Viñeta 2: Proyectos con mayor volumen
         Dim topPryDetalle As String = String.Join(", ", listPry.Take(3).Select(Function(p) String.Format("{0} ({1} partidas, {2}%)", System.Net.WebUtility.HtmlEncode(p.Key), p.Value.Item2, Math.Round((CDbl(p.Value.Item2) / CDbl(totalPartidas)) * 100.0, 1))))
-        sb.AppendLine(String.Format("            <li><strong>Proyectos con Mayor Carga:</strong> {0}.</li>", topPryDetalle))
+        sb.AppendLine(String.Format("            <li style=""margin-bottom:8px;line-height:1.55;""><strong>Proyectos con Mayor Carga:</strong> {0}.</li>", topPryDetalle))
 
         ' Viñeta 3: Solicitudes críticas en volumen
         Dim topSolsDetalle As String = String.Join(", ", listSolsVol.Take(3).Select(Function(s) String.Format("{0} ({1} partidas - {2})", System.Net.WebUtility.HtmlEncode(s.Value.Item1), s.Value.Item4, System.Net.WebUtility.HtmlEncode(s.Value.Item2))))
-        sb.AppendLine(String.Format("            <li><strong>Solicitudes con Mayor Número de Partidas:</strong> {0}.</li>", topSolsDetalle))
+        sb.AppendLine(String.Format("            <li style=""margin-bottom:8px;line-height:1.55;""><strong>Solicitudes con Mayor Número de Partidas:</strong> {0}.</li>", topSolsDetalle))
 
         ' Viñeta 4: Antigüedad
         If maxDiasAntig > 0 Then
-            sb.AppendLine(String.Format("            <li><strong>Antigüedad Crítica:</strong> La solicitud más rezagada es <strong>{0}</strong> ({1} días de espera desde el {2}). {3}</li>",
+            sb.AppendLine(String.Format("            <li style=""margin-bottom:8px;line-height:1.55;""><strong>Antigüedad Crítica:</strong> La solicitud más rezagada es <strong>{0}</strong> ({1} días de espera desde el {2}). {3}</li>",
                                         System.Net.WebUtility.HtmlEncode(solMasAntiguaFolio), maxDiasAntig, fechaMasAntiguaStr,
                                         If(solsMas10Dias > 1, String.Format("Existen {0} solicitudes con 10 o más días sin cotizar.", solsMas10Dias), "")))
         End If
@@ -3806,28 +3806,28 @@ intenta_otravz:
         sb.AppendLine("        </div>")
 
         ' Recomendaciones Concretas para Personal de Compras
-        sb.AppendLine("        <div style=""background-color: #f0fdf4; border: 1px solid #bbf7d0; border-left: 4px solid #16a34a; border-radius: 4px; padding: 12px 16px;"">")
-        sb.AppendLine("          <div style=""font-size: 12px; font-weight: 700; color: #166534; margin-bottom: 6px;"">&#9989; PRIORIDADES DE ATENCIÓN Y RECOMENDACIONES DE COMPRAS:</div>")
-        sb.AppendLine("          <ol style=""margin: 0; padding-left: 18px; font-size: 12px; color: #14532d; line-height: 1.6;"">")
+        sb.AppendLine("        <div style=""background-color: #edfcf8; border: 1px solid #bbf7d0; border-left: 4px solid #008575; border-radius: 4px; padding: 12px 16px;"">")
+        sb.AppendLine("          <div style=""font-size: 14px; font-weight: 700; color: #166534; margin-bottom: 6px;"">&#9989; PRIORIDADES DE ATENCIÓN Y RECOMENDACIONES DE COMPRAS:</div>")
+        sb.AppendLine("          <ol style=""margin: 0; padding-left: 18px; font-size: 14px; color: #14532d; line-height: 1.6;"">")
 
         ' Recomendación 1: Solicitud con mayor volumen
-        sb.AppendLine(String.Format("            <li><strong>Gestionar con prioridad la solicitud {0}</strong> ({1}): Agrupa {2} partidas pendientes ({3}% del total). Su cotización resolverá la mayor parte del requerimiento actual.</li>",
+        sb.AppendLine(String.Format("            <li style=""margin-bottom:8px;line-height:1.55;""><strong>Gestionar con prioridad la solicitud {0}</strong> ({1}): Agrupa {2} partidas pendientes ({3}% del total). Su cotización resolverá la mayor parte del requerimiento actual.</li>",
                                     System.Net.WebUtility.HtmlEncode(topSolItem.Item1), System.Net.WebUtility.HtmlEncode(topSolItem.Item2), topSolItem.Item4, Math.Round((CDbl(topSolItem.Item4) / CDbl(totalPartidas)) * 100.0, 1)))
 
         ' Recomendación 2: Solicitud más antigua (si es distinta a la de mayor volumen)
         If maxDiasAntig > 0 AndAlso Not solMasAntiguaFolio.Equals(topSolItem.Item1, StringComparison.OrdinalIgnoreCase) Then
-            sb.AppendLine(String.Format("            <li><strong>Dar seguimiento por antigüedad a la solicitud {0}</strong>: Registra {1} días en espera desde el {2}. Se aconseja contactar al proveedor para evitar vencimiento en la oferta comercial al cliente.</li>",
+            sb.AppendLine(String.Format("            <li style=""margin-bottom:8px;line-height:1.55;""><strong>Dar seguimiento por antigüedad a la solicitud {0}</strong>: Registra {1} días en espera desde el {2}. Se aconseja contactar al proveedor para evitar vencimiento en la oferta comercial al cliente.</li>",
                                         System.Net.WebUtility.HtmlEncode(solMasAntiguaFolio), maxDiasAntig, fechaMasAntiguaStr))
         End If
 
         ' Recomendación 3: Proveedor no asignado si existe
         If sinProvCount > 0 Then
-            sb.AppendLine("            <li><strong>Asignar proveedor formal a las solicitudes pendientes</strong>: Existen partidas huérfanas de proveedor que requieren asignación en el catálogo para detonar el proceso de cotización.</li>")
+            sb.AppendLine("            <li style=""margin-bottom:8px;line-height:1.55;""><strong>Asignar proveedor formal a las solicitudes pendientes</strong>: Existen partidas huérfanas de proveedor que requieren asignación en el catálogo para detonar el proceso de cotización.</li>")
         End If
 
         ' Recomendación 4: Proyecto principal
         If topPryPct >= 40.0 Then
-            sb.AppendLine(String.Format("            <li><strong>Focalizar esfuerzo en el proyecto {0}</strong> ({1}): Representa {2} de las {3} partidas pendientes en compras.</li>",
+            sb.AppendLine(String.Format("            <li style=""margin-bottom:8px;line-height:1.55;""><strong>Focalizar esfuerzo en el proyecto {0}</strong> ({1}): Representa {2} de las {3} partidas pendientes en compras.</li>",
                                         System.Net.WebUtility.HtmlEncode(topPryId), System.Net.WebUtility.HtmlEncode(topPryTitulo), topPryCount, totalPartidas))
         End If
 
@@ -3864,8 +3864,8 @@ intenta_otravz:
         Next
 
         Dim esFlowserve As Boolean = tipoNotificacion.IndexOf("flowserve", StringComparison.OrdinalIgnoreCase) >= 0
-        Dim hdrBg As String = If(esFlowserve, "#1e40af", "#0f766e")
-        Dim hdrGrad As String = If(esFlowserve, "linear-gradient(135deg, #1e40af 0%, #3b82f6 100%)", "linear-gradient(135deg, #0f766e 0%, #0284c7 100%)")
+        Dim hdrBg As String = If(esFlowserve, "#123462", "#075755")
+        Dim hdrGrad As String = If(esFlowserve, "linear-gradient(110deg, #102d54, #075db3)", "linear-gradient(110deg, #063e46, #007e79)")
         Dim hdrSubColor As String = If(esFlowserve, "#dbeafe", "#ccfbf1")
 
         sb.AppendLine("<!DOCTYPE html>")
@@ -3874,33 +3874,11 @@ intenta_otravz:
         sb.AppendLine("<meta http-equiv=""Content-Type"" content=""text/html; charset=utf-8"" />")
         sb.AppendLine("<meta name=""viewport"" content=""width=device-width, initial-scale=1.0"" />")
         sb.AppendLine("<style type=""text/css"">")
-        sb.AppendLine("  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f1f5f9; margin: 0; padding: 0; color: #1e293b; }")
-        sb.AppendLine("  .wrapper-table { width: 100%; background-color: #f1f5f9; border-collapse: collapse; }")
-        sb.AppendLine("  .main-card { max-width: 920px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; border: 1px solid #cbd5e1; }")
-        sb.AppendLine("  .header { color: #ffffff; padding: 22px 28px; text-align: left; }")
-        sb.AppendLine("  .header h1 { margin: 0 0 6px 0; font-size: 20px; font-weight: 800; letter-spacing: -0.5px; color: #ffffff !important; }")
-        sb.AppendLine("  .header p { margin: 0; font-size: 13px; }")
-        sb.AppendLine("  .stats-bar { width: 100%; border-collapse: collapse; background-color: #f8fafc; border-bottom: 2px solid #e2e8f0; }")
-        sb.AppendLine("  .stat-badge { display: inline-block; background-color: #1e40af; color: #ffffff !important; font-weight: bold; border-radius: 12px; padding: 2px 8px; font-size: 11px; margin-left: 4px; }")
-        sb.AppendLine("  .content { padding: 20px 24px; background-color: #ffffff; }")
-        sb.AppendLine("  .clasif-section { margin-bottom: 24px; }")
-        sb.AppendLine("  .clasif-title { width: 100%; border-collapse: collapse; background-color: #eff6ff; border-left: 5px solid #2563eb; border-bottom: 1px solid #dbeafe; margin-bottom: 14px; }")
-        sb.AppendLine("  .prov-section { margin-bottom: 18px; }")
-        sb.AppendLine("  .prov-title { width: 100%; border-collapse: collapse; margin-top: 6px; margin-bottom: 12px; }")
-        sb.AppendLine("  .solicitud-card { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 16px; overflow: hidden; }")
-        sb.AppendLine("  .solicitud-header { width: 100%; border-collapse: collapse; background-color: #f8fafc; border-bottom: 1px solid #e2e8f0; }")
-        sb.AppendLine("  .sol-title { font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 4px; }")
-        sb.AppendLine("  .sol-meta { font-size: 11px; color: #475569; line-height: 1.5; }")
-        sb.AppendLine("  .sol-meta strong { color: #1e293b; }")
-        sb.AppendLine("  table.items-table { width: 100%; border-collapse: collapse; font-size: 11px; text-align: left; background-color: #ffffff; }")
-        sb.AppendLine("  table.items-table th { background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 8px 10px; border-bottom: 2px solid #cbd5e1; font-size: 10px; text-transform: uppercase; }")
-        sb.AppendLine("  table.items-table td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }")
-        sb.AppendLine("  .tag-code { display: inline-block; background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 3px; padding: 1px 5px; font-family: Consolas, monospace; font-size: 11px; color: #0f172a; }")
-        sb.AppendLine("  .desc-adic { font-size: 11px; color: #64748b; margin-top: 3px; font-style: italic; }")
-        sb.AppendLine("  .footer { background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px 24px; font-size: 11px; color: #64748b; text-align: center; }")
+        sb.AppendLine("  table {font-family:Aptos,'Segoe UI',Arial,sans-serif;} .items-table td {overflow-wrap:anywhere;}")
+        sb.AppendLine("  @media only screen and (max-width:640px) { .content {padding:10px 4px!important;} .stats-bar td,.kpi td,.historial td {display:block!important;width:auto!important;text-align:left!important;} .items-table th,.items-table td {font-size:11px!important;padding:7px 2px!important;} .items-table .nota {font-size:14px!important;} }")
         sb.AppendLine("</style>")
         sb.AppendLine("</head>")
-        sb.AppendLine("<body style=""margin: 0; padding: 0; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b;"">")
+        sb.AppendLine("<body style=""margin: 0; padding: 0; background-color: #f1f5f9; font-family: Aptos, 'Segoe UI', Arial, sans-serif; color: #1e293b;"">")
         sb.AppendLine("<table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#f1f5f9"" class=""wrapper-table"" style=""width: 100%; border-collapse: collapse; background-color: #f1f5f9; margin: 0; padding: 0;"">")
         sb.AppendLine("  <tr>")
         sb.AppendLine("    <td align=""center"" style=""padding: 16px 8px; background-color: #f1f5f9;"">")
@@ -3909,7 +3887,7 @@ intenta_otravz:
         sb.AppendLine("        <tr>")
         sb.AppendLine("          <td align=""center"" valign=""top"">")
         sb.AppendLine("      <![endif]-->")
-        sb.AppendLine("      <table role=""presentation"" align=""center"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" class=""main-card"" style=""max-width: 920px; width: 100%; margin: 0 auto; background-color: #ffffff; border-radius: 8px; border: 1px solid #cbd5e1; border-collapse: separate; overflow: hidden;"">")
+        sb.AppendLine("      <table role=""presentation"" align=""center"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" class=""main-card"" style=""font-family: Aptos, Arial, sans-serif; line-height:1.4; max-width: 920px; width: 100%; margin: 0 auto; background-color: #ffffff; border-radius: 8px; border: 1px solid #cbd5e1; border-collapse: separate; overflow: hidden;"">")
         sb.AppendLine("        <tr>")
         sb.AppendLine("          <td align=""left"" bgcolor=""#ffffff"" style=""background-color: #ffffff; padding: 0;"">")
         sb.AppendLine("")
@@ -3917,26 +3895,26 @@ intenta_otravz:
         sb.AppendLine(String.Format("            <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""{0}"" class=""header"" style=""width: 100%; border-collapse: collapse; background-color: {0}; background: {1};"">", hdrBg, hdrGrad))
         sb.AppendLine("              <tr>")
         sb.AppendLine(String.Format("                <td bgcolor=""{0}"" style=""padding: 22px 28px; text-align: left; background-color: {0};"">", hdrBg))
-        sb.AppendLine(String.Format("                  <h1 style=""margin: 0 0 6px 0; font-size: 20px; font-weight: 800; letter-spacing: -0.5px; color: #ffffff !important; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;"">Notificación de Cotizaciones Pendientes - {0}</h1>", System.Net.WebUtility.HtmlEncode(tipoNotificacion)))
-        sb.AppendLine(String.Format("                  <p style=""margin: 0; font-size: 13px; color: {0} !important; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;"">Partidas pendientes de cotizar registradas en solicitudes a proveedores &bull; Generado el {1}</p>", hdrSubColor, DateTime.Now.ToString("dd/MM/yyyy HH:mm:ss")))
+        sb.AppendLine(String.Format("                  <h1 style=""margin: 0 0 6px 0; font-size: 24px; font-weight: 800; letter-spacing: -0.5px; color: #ffffff !important; font-family: Aptos, 'Segoe UI', Arial, sans-serif;"">Notificación de Cotizaciones Pendientes - {0}</h1>", System.Net.WebUtility.HtmlEncode(tipoNotificacion)))
+        sb.AppendLine(String.Format("                  <p style=""margin: 0; font-size: 15px; color: {0} !important; font-family: Aptos, 'Segoe UI', Arial, sans-serif;"">Partidas pendientes de cotizar registradas en solicitudes a proveedores &bull; Generado el {1}</p>", hdrSubColor, DateTime.Now.ToString("dd/MM/yyyy HH:mm:ss")))
         sb.AppendLine("                </td>")
         sb.AppendLine("              </tr>")
         sb.AppendLine("            </table>")
         sb.AppendLine("")
         sb.AppendLine("            <!-- Barra de estadísticas -->")
-        sb.AppendLine("            <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#f8fafc"" class=""stats-bar"" style=""width: 100%; border-collapse: collapse; background-color: #f8fafc; border-bottom: 2px solid #e2e8f0;"">")
+        sb.AppendLine("            <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#edf6ff"" class=""stats-bar"" style=""width: 100%; border-collapse: collapse; background-color: #edf6ff; border-bottom: 2px solid #e2e8f0;"">")
         sb.AppendLine("              <tr>")
-        sb.AppendLine(String.Format("                <td bgcolor=""#f8fafc"" style=""padding: 12px 24px; font-size: 12px; color: #475569; vertical-align: middle; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;"">Solicitudes con pendientes: <span class=""stat-badge"" style=""display: inline-block; background-color: #1e40af; color: #ffffff !important; font-weight: bold; border-radius: 12px; padding: 2px 8px; font-size: 11px; margin-left: 4px;"">{0}</span></td>", totalSolicitudes.Count))
-        sb.AppendLine(String.Format("                <td bgcolor=""#f8fafc"" style=""padding: 12px 10px; font-size: 12px; color: #475569; vertical-align: middle; text-align: center; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;"">Total Partidas Pendientes: <span class=""stat-badge"" style=""display: inline-block; background-color: #1e40af; color: #ffffff !important; font-weight: bold; border-radius: 12px; padding: 2px 8px; font-size: 11px; margin-left: 4px;"">{0}</span></td>", dt.Rows.Count))
-        sb.AppendLine(String.Format("                <td bgcolor=""#f8fafc"" style=""padding: 12px 24px; font-size: 12px; color: #475569; vertical-align: middle; text-align: right; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;"">Frecuencia programada: <strong style=""color: #1e293b;"">Cada {0} día(s)</strong></td>", frecuenciaDias))
+        sb.AppendLine(String.Format("                <td bgcolor=""#edf6ff"" style=""padding: 12px 24px; font-size: 14px; color: #475569; vertical-align: middle; background-color: #edf6ff; font-family: Aptos, 'Segoe UI', Arial, sans-serif;"">Solicitudes con pendientes: <span class=""stat-badge"" style=""display: inline-block; background-color: #1e40af; color: #ffffff !important; font-weight: bold; border-radius: 12px; padding: 2px 8px; font-size: 17px; margin-left: 4px;"">{0}</span></td>", totalSolicitudes.Count))
+        sb.AppendLine(String.Format("                <td bgcolor=""#edf6ff"" style=""padding: 12px 10px; font-size: 14px; color: #475569; vertical-align: middle; text-align: center; background-color: #edf6ff; font-family: Aptos, 'Segoe UI', Arial, sans-serif;"">Total Partidas Pendientes: <span class=""stat-badge"" style=""display: inline-block; background-color: #1e40af; color: #ffffff !important; font-weight: bold; border-radius: 12px; padding: 2px 8px; font-size: 17px; margin-left: 4px;"">{0}</span></td>", dt.Rows.Count))
+        sb.AppendLine(String.Format("                <td bgcolor=""#edf6ff"" style=""padding: 12px 24px; font-size: 14px; color: #475569; vertical-align: middle; text-align: right; background-color: #edf6ff; font-family: Aptos, 'Segoe UI', Arial, sans-serif;"">Frecuencia programada: <strong style=""color: #1e293b;"">Cada {0} día(s)</strong></td>", frecuenciaDias))
         sb.AppendLine("              </tr>")
         sb.AppendLine("            </table>")
         sb.AppendLine("")
         sb.AppendLine("            <div class=""content"" style=""padding: 20px 24px; background-color: #ffffff;"">")
         sb.AppendLine("")
         sb.AppendLine("              <!-- Generar e insertar el Análisis Ejecutivo antes del detalle -->")
-        sb.Append(GenerarResumenEjecutivoHtml(tipoNotificacion, dt, totalSolicitudes.Count))
         sb.Append(historial.ResumenHtml(dt))
+        sb.Append(GenerarResumenEjecutivoHtml(tipoNotificacion, dt, totalSolicitudes.Count))
         sb.AppendLine("")
         sb.AppendLine("              <div style=""margin-top: 10px; margin-bottom: 16px; font-size: 15px; font-weight: 700; color: #1e3a8a; border-bottom: 2px solid #e2e8f0; padding-bottom: 6px;"">&#128203; DETALLE DE SOLICITUDES Y PARTIDAS PENDIENTES</div>")
 
@@ -3947,7 +3925,7 @@ intenta_otravz:
 
             sb.AppendLine("              <div class=""clasif-section"" style=""margin-bottom: 24px;"">")
             sb.AppendLine("                <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#eff6ff"" class=""clasif-title"" style=""width: 100%; border-collapse: collapse; background-color: #eff6ff; border-left: 5px solid #2563eb; border-bottom: 1px solid #dbeafe; margin-bottom: 14px;"">")
-            sb.AppendLine(String.Format("                  <tr><td bgcolor=""#eff6ff"" style=""padding: 9px 14px; font-size: 13px; font-weight: 700; color: #1e40af; text-transform: uppercase; letter-spacing: 0.3px; background-color: #eff6ff;"">&#9658; Clasificación: {0} &nbsp;<span style=""font-size: 11px; font-weight: normal; color: #64748b;"">({1} partidas)</span></td></tr>", System.Net.WebUtility.HtmlEncode(clasifCurrent), rowsClasif.Length))
+            sb.AppendLine(String.Format("                  <tr><td bgcolor=""#14365d"" style=""padding: 12px 14px; font-size: 15px; font-weight: 700; color: #ffffff; text-transform: uppercase; letter-spacing: 0.3px; background-color: #14365d;"">&#9658; Clasificación: {0} &nbsp;<span style=""font-size: 13px; font-weight: normal; color: #c9eaff;"">({1} partidas)</span></td></tr>", System.Net.WebUtility.HtmlEncode(clasifCurrent), rowsClasif.Length))
             sb.AppendLine("                </table>")
 
             ' Nivel 2: Proveedores dentro de la clasificación
@@ -3984,13 +3962,13 @@ intenta_otravz:
 
                 Dim esSinProv As Boolean = provCurrent.Equals("PROVEEDOR NO ASIGNADO", StringComparison.OrdinalIgnoreCase)
                 Dim provBorderColor As String = If(esSinProv, "#d97706", "#0284c7")
-                Dim provBgColor As String = If(esSinProv, "#fffbeb", "#f8fafc")
+                Dim provBgColor As String = If(esSinProv, "#fffbeb", "#daf4f3")
                 Dim provTextColor As String = If(esSinProv, "#92400e", "#0f172a")
                 Dim provBorderAll As String = If(esSinProv, "#fcd34d", "#cbd5e1")
 
                 sb.AppendLine("                <div class=""prov-section"" style=""margin-bottom: 18px;"">")
                 sb.AppendLine(String.Format("                  <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""{0}"" class=""prov-title"" style=""width: 100%; border-collapse: collapse; background-color: {0}; border: 1px solid {1}; border-left: 4px solid {2}; margin-top: 6px; margin-bottom: 12px; border-radius: 4px;"">", provBgColor, provBorderAll, provBorderColor))
-                sb.AppendLine(String.Format("                    <tr><td bgcolor=""{0}"" style=""padding: 7px 12px; font-size: 12px; font-weight: 700; color: {1}; background-color: {0}; text-transform: uppercase; letter-spacing: 0.3px;"">&#9670; Proveedor: {2} &nbsp;<span style=""font-size: 11px; font-weight: normal; color: #475569; text-transform: none;"">({3} &bull; {4})</span></td></tr>", provBgColor, provTextColor, System.Net.WebUtility.HtmlEncode(provCurrent), txtSols, txtPartidas))
+                sb.AppendLine(String.Format("                    <tr><td bgcolor=""{0}"" style=""padding: 7px 12px; font-size: 14px; font-weight: 700; color: {1}; background-color: {0}; text-transform: uppercase; letter-spacing: 0.3px;"">&#9670; Proveedor: {2} &nbsp;<span style=""font-size: 13px; font-weight: normal; color: #475569; text-transform: none;"">({3} &bull; {4})</span></td></tr>", provBgColor, provTextColor, System.Net.WebUtility.HtmlEncode(provCurrent), txtSols, txtPartidas))
                 sb.AppendLine("                  </table>")
 
                 ' Nivel 3: Solicitudes de Cotización de este Proveedor
@@ -4013,24 +3991,28 @@ intenta_otravz:
                     Dim clieFinal As String = If(Not IsDBNull(primerRow("cliente_final")), primerRow("cliente_final").ToString().Trim(), "")
 
                     sb.AppendLine("                  <div class=""solicitud-card"" style=""background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 14px; overflow: hidden;"">")
-                    sb.AppendLine("                    <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#f8fafc"" class=""solicitud-header"" style=""width: 100%; border-collapse: collapse; background-color: #f8fafc; border-bottom: 1px solid #e2e8f0;"">")
-                    sb.AppendLine("                      <tr><td bgcolor=""#f8fafc"" style=""padding: 10px 14px; background-color: #f8fafc;"">")
-                    sb.AppendLine(String.Format("                        <div class=""sol-title"" style=""font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 4px;"">Solicitud: <span style=""font-family: Consolas, monospace; color: #1e40af;"">{0}</span>{1} &bull; Proveedor: <strong style=""color: #0f172a;"">{2}</strong></div>",
+                    sb.AppendLine("                    <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#edf6ff"" class=""solicitud-header"" style=""width: 100%; border-collapse: collapse; background-color: #edf6ff; border-bottom: 1px solid #e2e8f0;"">")
+                    sb.AppendLine("                      <tr><td bgcolor=""#edf6ff"" style=""padding: 14px 16px; background-color: #edf6ff;"">")
+                    sb.AppendLine(String.Format("                        <div class=""sol-title"" style=""font-size: 15px; font-weight: 700; color: #0f172a; margin-bottom: 4px;"">Solicitud: <span style=""font-family: Consolas, monospace; color: #1e40af;"">{0}</span>{1}<br/>Proveedor: <strong style=""color: #0f172a;"">{2}</strong></div>",
                                                 System.Net.WebUtility.HtmlEncode(folioSol),
                                                 If(Not String.IsNullOrWhiteSpace(folioCot), " (Cotiz: " & System.Net.WebUtility.HtmlEncode(folioCot) & ")", ""),
                                                 System.Net.WebUtility.HtmlEncode(provNom)))
 
-                    sb.AppendLine("                        <div class=""sol-meta"" style=""font-size: 11px; color: #475569; line-height: 1.5;"">")
+                    sb.AppendLine("                        <div class=""sol-meta"" style=""font-size: 13px; color: #475569; line-height: 1.5;"">")
                     sb.AppendLine(String.Format("                          <strong>Proyecto:</strong> {0} &bull; <strong>Fecha Solicitud:</strong> {1}",
                                                 System.Net.WebUtility.HtmlEncode(pryId),
                                                 System.Net.WebUtility.HtmlEncode(fchSolStr)))
 
                     If Not String.IsNullOrWhiteSpace(clieNom) Then
-                        sb.AppendLine(String.Format(" &bull; <strong>Cliente:</strong> {0}", System.Net.WebUtility.HtmlEncode(clieNom)))
+                        sb.AppendLine(String.Format("<br/><strong>Cliente:</strong> {0}", System.Net.WebUtility.HtmlEncode(clieNom)))
                     End If
                     If Not String.IsNullOrWhiteSpace(clieFinal) Then
                         sb.AppendLine(String.Format(" &bull; <strong>Cliente Final:</strong> {0}", System.Net.WebUtility.HtmlEncode(clieFinal)))
                     End If
+                    Dim datoCliente As Func(Of String, String) =
+                        Function(campo) If(String.IsNullOrWhiteSpace(primerRow(campo).ToString()), "Sin registrar", WebUtility.HtmlEncode(primerRow(campo).ToString().Trim()))
+                    sb.AppendFormat("<br/><strong>Tipo de cliente:</strong> {0} &nbsp; &bull; &nbsp; <strong>Clasificación:</strong> {1} &nbsp; &bull; &nbsp; <strong>Entidad:</strong> {2}",
+                                    datoCliente("tipo_cliente"), datoCliente("clasificacion_cliente"), datoCliente("entidad_cliente"))
                     If Not String.IsNullOrWhiteSpace(oportFlow) Then
                         sb.AppendLine(String.Format(" &bull; <strong>Oportunidad Flowserve:</strong> {0}", System.Net.WebUtility.HtmlEncode(oportFlow)))
                     End If
@@ -4040,14 +4022,14 @@ intenta_otravz:
                     sb.AppendLine("                    </table>")
 
                     ' Nivel 4: Tabla de Partidas Pendientes
-                    sb.AppendLine("                    <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" class=""items-table"" style=""width: 100%; border-collapse: collapse; font-size: 11px; text-align: left; background-color: #ffffff;"">")
+                    sb.AppendLine("                    <table role=""presentation"" border=""0"" cellpadding=""0"" cellspacing=""0"" width=""100%"" bgcolor=""#ffffff"" class=""items-table"" style=""table-layout:fixed; width: 100%;overflow-wrap:anywhere;line-height:1.45; border-collapse: collapse; font-size: 13px; text-align: left; background-color: #ffffff;"">")
                     sb.AppendLine("                      <thead>")
-                    sb.AppendLine("                        <tr bgcolor=""#f1f5f9"">")
-                    sb.AppendLine("                          <th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 10px; border-bottom: 2px solid #cbd5e1; font-size: 10px; text-transform: uppercase; width: 10%; text-align: center;"">Partida</th>")
-                    sb.AppendLine("                          <th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 10px; border-bottom: 2px solid #cbd5e1; font-size: 10px; text-transform: uppercase; width: 12%; text-align: center;"">Cantidad</th>")
-                    sb.AppendLine("                          <th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 10px; border-bottom: 2px solid #cbd5e1; font-size: 10px; text-transform: uppercase; width: 14%;"">Cód. Prov.</th>")
-                    sb.AppendLine("                          <th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 10px; border-bottom: 2px solid #cbd5e1; font-size: 10px; text-transform: uppercase; width: 16%;"">No. Parte</th>")
-                    sb.AppendLine("                          <th bgcolor=""#f1f5f9"" style=""background-color: #f1f5f9; color: #334155; font-weight: 700; padding: 7px 10px; border-bottom: 2px solid #cbd5e1; font-size: 10px; text-transform: uppercase; width: 48%;"">Descripción / Concepto</th>")
+                    sb.AppendLine("                        <tr bgcolor=""#21568a"">")
+                    sb.AppendLine("                          <th bgcolor=""#21568a"" style=""background-color: #21568a; color: #ffffff; font-weight: 700; padding: 9px 5px; border-bottom: 2px solid #cbd5e1; font-size: 12px; text-transform: uppercase; width: 13%; text-align: center;"">Partida</th>")
+                    sb.AppendLine("                          <th bgcolor=""#21568a"" style=""background-color: #21568a; color: #ffffff; font-weight: 700; padding: 9px 5px; border-bottom: 2px solid #cbd5e1; font-size: 12px; text-transform: uppercase; width: 12%; text-align: center;"">Cantidad</th>")
+                    sb.AppendLine("                          <th bgcolor=""#21568a"" style=""background-color: #21568a; color: #ffffff; font-weight: 700; padding: 9px 5px; border-bottom: 2px solid #cbd5e1; font-size: 12px; text-transform: uppercase; width: 14%;"">Cód. Prov.</th>")
+                    sb.AppendLine("                          <th bgcolor=""#21568a"" style=""background-color: #21568a; color: #ffffff; font-weight: 700; padding: 9px 5px; border-bottom: 2px solid #cbd5e1; font-size: 12px; text-transform: uppercase; width: 16%;"">No. Parte</th>")
+                    sb.AppendLine("                          <th bgcolor=""#21568a"" style=""background-color: #21568a; color: #ffffff; font-weight: 700; padding: 9px 5px; border-bottom: 2px solid #cbd5e1; font-size: 12px; text-transform: uppercase; width: 45%;"">Descripción / Concepto</th>")
                     sb.AppendLine("                        </tr>")
                     sb.AppendLine("                      </thead>")
                     sb.AppendLine("                      <tbody>")
@@ -4070,21 +4052,35 @@ intenta_otravz:
                         Dim descProv As String = If(Not IsDBNull(r("descripcion_proveedor")), r("descripcion_proveedor").ToString().Trim(), "")
                         Dim descAdic As String = If(Not IsDBNull(r("descripcion_adicional")), r("descripcion_adicional").ToString().Trim(), "")
 
-                        Dim rowBg As String = If(idxPartida Mod 2 = 0, "#ffffff", "#f8fafc")
+                        Dim detalleSeguimiento = historial.DetalleHtml(r)
+                        Dim bordePartida = If(detalleSeguimiento.Length > 0, "none", "1px solid #e2e8f0")
+                        Dim diasPendientes = If(r.IsNull("fecha_solicitud"), "Sin fecha",
+                                                Funciones.CalcularDiasHabiles(Convert.ToDateTime(r("fecha_solicitud")).Date, historial.Corte).ToString())
+                        If detalleSeguimiento.Length > 0 Then
+                            sb.AppendLine("<tr><td colspan='5' style='padding:0;border-bottom:1px solid #e2e8f0'>")
+                            sb.AppendLine("<table width='100%' cellspacing='0' cellpadding='0' style='table-layout:fixed;border-collapse:collapse;font-size:13px;line-height:1.45;text-align:left'>")
+                        End If
+                        Dim rowBg As String = If(idxPartida Mod 2 = 0, "#ffffff", "#f4faff")
                         sb.AppendLine(String.Format("                        <tr bgcolor=""{0}"" style=""background-color: {0};"">", rowBg))
-                        sb.AppendLine(String.Format("                          <td bgcolor=""{0}"" style=""text-align: center; font-weight: bold; color: #0f172a; padding: 7px 10px; border-bottom: 1px solid #e2e8f0; background-color: {0}; font-family: Consolas, monospace;"">{1}</td>", rowBg, System.Net.WebUtility.HtmlEncode(partidaNum)))
-                        sb.AppendLine(String.Format("                          <td bgcolor=""{0}"" style=""text-align: center; font-weight: bold; color: #1e293b; padding: 7px 10px; border-bottom: 1px solid #e2e8f0; background-color: {0};"">{1:N2} {2}</td>", rowBg, cantVal, System.Net.WebUtility.HtmlEncode(unidadStr)))
-                        sb.AppendLine(String.Format("                          <td bgcolor=""{0}"" style=""padding: 7px 10px; border-bottom: 1px solid #e2e8f0; background-color: {0};"">{1}</td>", rowBg, If(Not String.IsNullOrWhiteSpace(codProv), "<span class=""tag-code"" style=""display: inline-block; background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 3px; padding: 1px 5px; font-family: Consolas, monospace; font-size: 11px; color: #0f172a;"">" & System.Net.WebUtility.HtmlEncode(codProv) & "</span>", "-")))
-                        sb.AppendLine(String.Format("                          <td bgcolor=""{0}"" style=""padding: 7px 10px; border-bottom: 1px solid #e2e8f0; background-color: {0};"">{1}</td>", rowBg, If(Not String.IsNullOrWhiteSpace(numParte), "<span class=""tag-code"" style=""display: inline-block; background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 3px; padding: 1px 5px; font-family: Consolas, monospace; font-size: 11px; color: #0f172a;"">" & System.Net.WebUtility.HtmlEncode(numParte) & "</span>", "-")))
+                        sb.AppendLine(String.Format("                          <td bgcolor=""{0}"" style=""width:13%; text-align: center; font-weight: bold; color: #0f172a; padding: 11px 6px; vertical-align:top; border-bottom: " & bordePartida & "; background-color: {0}; font-family: Consolas, monospace;"">{1}<div class='dias-pendientes' style='margin-top:6px;font:12px Aptos,Arial,sans-serif;color:#365673'><b style='font-size:15px'>{2}</b><br/>Días hábiles sin cotizar</div></td>", rowBg, System.Net.WebUtility.HtmlEncode(partidaNum), diasPendientes))
+                        sb.AppendLine(String.Format("                          <td bgcolor=""{0}"" style=""width:12%; text-align: center; font-weight: bold; color: #153653; font-weight:600; padding: 11px 6px; vertical-align:top; border-bottom: " & bordePartida & "; background-color: {0};"">{1:N2} {2}</td>", rowBg, cantVal, System.Net.WebUtility.HtmlEncode(unidadStr)))
+                        sb.AppendLine(String.Format("                          <td bgcolor=""{0}"" style=""width:14%; padding: 11px 6px; vertical-align:top; border-bottom: " & bordePartida & "; background-color: {0};"">{1}</td>", rowBg, If(Not String.IsNullOrWhiteSpace(codProv), "<span class=""tag-code"" style=""overflow-wrap:anywhere; font-family:Aptos,Arial,sans-serif; font-size: 13px; color: #0f172a;"">" & System.Net.WebUtility.HtmlEncode(codProv) & "</span>", "-")))
+                        sb.AppendLine(String.Format("                          <td bgcolor=""{0}"" style=""width:16%; padding: 11px 6px; vertical-align:top; border-bottom: " & bordePartida & "; background-color: {0};"">{1}</td>", rowBg, If(Not String.IsNullOrWhiteSpace(numParte), "<span class=""tag-code"" style=""overflow-wrap:anywhere; font-family:Aptos,Arial,sans-serif; font-size: 13px; color: #0f172a;"">" & System.Net.WebUtility.HtmlEncode(numParte) & "</span>", "-")))
 
-                        sb.Append(String.Format("                          <td bgcolor=""{0}"" style=""padding: 7px 10px; border-bottom: 1px solid #e2e8f0; background-color: {0}; color: #1e293b;"">", rowBg))
+                        sb.Append(String.Format("                          <td bgcolor=""{0}"" style=""width:45%; padding: 11px 6px; vertical-align:top; border-bottom: " & bordePartida & "; background-color: {0}; color: #153653; font-weight:600;"">", rowBg))
                         sb.Append(System.Net.WebUtility.HtmlEncode(descProv))
                         If Not String.IsNullOrWhiteSpace(descAdic) AndAlso Not descAdic.Equals(descProv, StringComparison.OrdinalIgnoreCase) Then
-                            sb.Append(String.Format("<div class=""desc-adic"" style=""font-size: 11px; color: #64748b; margin-top: 3px; font-style: italic;"">{0}</div>", System.Net.WebUtility.HtmlEncode(descAdic)))
+                            sb.Append(String.Format("<div class=""desc-adic"" style=""font-size: 13px; color: #445a72; margin-top: 3px; font-weight: 400; line-height: 1.45;"">{0}</div>", System.Net.WebUtility.HtmlEncode(descAdic)))
                         End If
                         sb.AppendLine("</td>")
                         sb.AppendLine("                        </tr>")
-                        sb.Append(historial.DetalleHtml(r))
+                        If detalleSeguimiento.Length > 0 Then
+                            sb.AppendLine("</table>")
+                            sb.Append("<table role='presentation' width='100%' cellpadding='0' cellspacing='0'><tr><td style='padding:0 8px 10px 48px'>")
+                            sb.Append(detalleSeguimiento)
+                            sb.Append("</td></tr></table>")
+                            sb.AppendLine("</td></tr>")
+                        End If
                         idxPartida += 1
                     Next
 
@@ -4102,9 +4098,9 @@ intenta_otravz:
         sb.AppendLine("            </div>")
         sb.AppendLine("")
         sb.AppendLine("            <!-- Pie de página institucional -->")
-        sb.AppendLine("            <div class=""footer"" style=""background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px 24px; font-size: 11px; color: #64748b; text-align: center;"">")
+        sb.AppendLine("            <div class=""footer"" style=""background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px 24px; font-size: 13px; color: #445a72; text-align: center;"">")
         sb.AppendLine("              <p style=""margin: 0 0 4px 0; font-weight: 700; color: #475569;"">LFM RPA Robot &bull; Notificación Automática de Partidas Pendientes de Cotizar. Powered by HistoMedic.</p>")
-        sb.AppendLine("              <p style=""margin: 0; color: #64748b;"">Este mensaje fue generado automáticamente según la frecuencia programada en configuración general. Por favor no responder a este correo.</p>")
+        sb.AppendLine("              <p style=""margin: 0; color: #445a72;"">Este mensaje fue generado automáticamente según la frecuencia programada en configuración general. Por favor no responder a este correo.</p>")
         sb.AppendLine("            </div>")
         sb.AppendLine("")
         sb.AppendLine("          </td>")

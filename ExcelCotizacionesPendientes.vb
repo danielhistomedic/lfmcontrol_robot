@@ -15,10 +15,14 @@ Friend Module ExcelCotizacionesPendientes
         Dim datos = <sheetData/>
         Dim combinadas = <mergeCells/>
         Dim fechaCorte As Date = historial.Corte
+        Dim camposCliente = {"Tipo de cliente", "Clasificación del cliente", "Entidad"}
+        Dim anchosCliente = {26, 24, 35}
         Dim titulos = {"Proyecto", "Solicitud", "Fecha", "Días hábiles sin cotizar", "Partida", "Núm. de parte", "Cantidad", "Unidad",
-                       "Descripción", "Descripción adicional", "Proveedor", If(diversos, "Folio de cotización", "Oportunidad Flowserve"), "Código proveedor", "Material", "Clasificación",
+                       "Descripción", "Descripción adicional", "Proveedor", If(diversos, "Folio de cotización", "Oportunidad Flowserve"), "Código proveedor", "Material", "Clasificación del proyecto",
                        "Seguimientos", "Último seguimiento", "Usuario", "Última observación", "Próximo seguimiento", "Estatus seguimiento"}
         Dim anchos = {20, 19, 15, 17, 13, 24, 14, 12, 64, 46, 35, 25, 23, 20, 26, 17, 23, 30, 60, 20, 21}
+        titulos = titulos.Concat(camposCliente).ToArray()
+        anchos = anchos.Concat(anchosCliente).ToArray()
         Dim columnas = <cols/>
         Dim cabecera = <row r="2" ht="32" customHeight="1"/>
         For i As Integer = 0 To titulos.Length - 1
@@ -31,17 +35,19 @@ Friend Module ExcelCotizacionesPendientes
         datos.Add(<row r="1" ht="34" customHeight="1"><%= Texto(titulo, 1) %></row>, cabecera)
         Dim datosFiltrables As New XElement(datos)
         Dim numeroFiltrable As Integer = 2
-        combinadas.Add(<mergeCell ref="A1:U1"/>)
+        combinadas.Add(<mergeCell ref="A1:X1"/>)
         Dim numero As Integer = 2
         Dim columnasHist = <cols/>
         Dim cabeceraHist = <row r="2" ht="32" customHeight="1"/>
         Dim nombresHist = {"Proyecto", "Solicitud", "Partida", "Descripción", "Núm. de parte", "Fecha de registro", "Usuario", "Observación", "Próximo seguimiento", "Tipo"}
         Dim anchosHist = {20, 20, 16, 64, 24, 24, 30, 68, 21, 16}
-        Dim ultimaColumnaHist = If(diversos, "K", "J")
+        Dim ultimaColumnaHist = If(diversos, "N", "M")
         If diversos Then
             nombresHist = nombresHist.Concat({"Proveedor"}).ToArray()
             anchosHist = anchosHist.Concat({35}).ToArray()
         End If
+        nombresHist = nombresHist.Concat(camposCliente).ToArray()
+        anchosHist = anchosHist.Concat(anchosCliente).ToArray()
         For i As Integer = 0 To nombresHist.Length - 1
             columnasHist.Add(<col min=<%= i + 1 %> max=<%= i + 1 %> width=<%= anchosHist(i) %> customWidth="1"/>)
             cabeceraHist.Add(Texto(nombresHist(i), 2))
@@ -55,7 +61,7 @@ Friend Module ExcelCotizacionesPendientes
             Dim resumen = String.Format("{0}   |   {1} partidas   |   {2}   •   {3}", folio, grupo.Count(), primera("cliente_nombre"), primera("proyecto_titulo"))
             numero += 1
             datos.Add(<row r=<%= numero %> ht="40" customHeight="1"><%= Texto(resumen, 3) %></row>)
-            combinadas.Add(<mergeCell ref=<%= "A" & numero & ":U" & numero %>/>)
+            combinadas.Add(<mergeCell ref=<%= "A" & numero & ":X" & numero %>/>)
 
             For Each r In grupo.OrderBy(Function(x) x("folio_solicitud").ToString()).ThenBy(Function(x) Convert.ToInt64(x("detalle_id")))
                 numero += 1
@@ -90,8 +96,10 @@ Friend Module ExcelCotizacionesPendientes
                                 FechaSeguimiento(registro, "fchregistro", 7), Texto(registro("usuario")), Texto(registro("observacion"), 6),
                                 FechaSeguimiento(registro, "fecha_proximo_seguimiento", 4), Texto(If(Convert.ToBoolean(registro("masivo")), "Masivo", "Individual")))
                     If diversos Then detalle.Add(Texto(r("proveedor_nombre")))
+                    AgregarDatosCliente(detalle, r)
                     datosHist.Add(detalle)
                 Next
+                AgregarDatosCliente(fila, r)
                 datos.Add(fila)
                 ' Solo las partidas forman parte del rango ordenable, sin subtotales ni esquemas.
                 numeroFiltrable += 1
@@ -113,8 +121,8 @@ Friend Module ExcelCotizacionesPendientes
                             <%= vistas %>
                             <%= columnas %>
                             <%= datosFiltrables %>
-                            <autoFilter ref=<%= "A2:U" & numeroFiltrable %>/>
-                            <mergeCells><mergeCell ref="A1:U1"/></mergeCells>
+                            <autoFilter ref=<%= "A2:X" & numeroFiltrable %>/>
+                            <mergeCells><mergeCell ref="A1:X1"/></mergeCells>
                         </worksheet>
         Dim tituloHist = String.Format("{0}   |   Historial de seguimiento   •   {1:dd/MM/yyyy}   •   {2} registros", tipoNotificacion.ToUpperInvariant(), fechaCorte, numeroHist - 2)
         datosHist.AddFirst(<row r="1" ht="34" customHeight="1"><%= Texto(tituloHist, 1) %></row>)
@@ -163,6 +171,13 @@ Friend Module ExcelCotizacionesPendientes
             Return salida.ToArray()
         End Using
     End Function
+
+    Private Sub AgregarDatosCliente(fila As XElement, partida As DataRow)
+        For Each campo In {"tipo_cliente", "clasificacion_cliente", "entidad_cliente"}
+            Dim valor = partida(campo).ToString().Trim()
+            fila.Add(Texto(If(valor.Length = 0, "Sin registrar", valor)))
+        Next
+    End Sub
 
     Private Function FechaSeguimiento(fila As DataRow, campo As String, estilo As Integer) As XElement
         If fila.IsNull(campo) Then Return Texto("")
